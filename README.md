@@ -399,3 +399,7 @@ el programa depurado comparte la consola con GDB (no hay PTY separado). Ver
 ## Licencia
 
 GPL-3.0-or-later. Ver [LICENSE](LICENSE).
+
+## Contacto
+
+Martín René Vilugrón - mrvilugron@unrn.edu.ar - Ingeniería en Computación UNRN Andina
