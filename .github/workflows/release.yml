@@ -136,7 +136,7 @@ jobs:
             tar -czf "$nombre.tar.gz" "$nombre"
             echo "archivo=dist/$nombre.tar.gz" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: jonesy-${{ matrix.nombre }}
           path: ${{ steps.paquete.outputs.archivo }}
@@ -150,7 +150,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: jonesy-*
@@ -160,7 +160,7 @@ jobs:
           cd dist
           sha256sum jonesy-* > SHA256SUMS
           cat SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           name: jonesy ${{ needs.version.outputs.version }}
           generate_release_notes: true
