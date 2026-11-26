@@ -1,5 +1,7 @@
 //! jonesy: IDE de terminal para la cátedra de Programación I.
 
+#![warn(clippy::missing_safety_doc)]
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 

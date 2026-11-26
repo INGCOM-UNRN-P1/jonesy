@@ -3,6 +3,8 @@
 //! No depende de la terminal: lo usan la TUI (`jonesy-tui`) y los modos sin pantalla
 //! (`--headless`, benchmarks) del binario.
 
+#![warn(clippy::missing_safety_doc)]
+
 pub mod arreglos;
 pub mod asan;
 pub mod buffer;

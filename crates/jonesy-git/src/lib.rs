@@ -3,6 +3,8 @@
 //! Hereda `~/.gitconfig`, las claves SSH, la firma y los hooks del usuario. Lo interactivo
 //! (push, pull, rebase, conflictos) se deriva a la terminal interna.
 
+#![warn(clippy::missing_safety_doc)]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};

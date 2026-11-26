@@ -9,6 +9,8 @@
 //! hilo de E/S que vacía el búfer cada 32 eventos o tras 500 ms de inactividad, y con
 //! `flush` + `sync_data` inmediatos ante un guardado, un cambio de foco o una señal.
 
+#![warn(clippy::missing_safety_doc)]
+
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};

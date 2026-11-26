@@ -1,5 +1,7 @@
 //! Interfaz de terminal de jonesy.
 
+#![warn(clippy::missing_safety_doc)]
+
 pub mod accion;
 pub mod app;
 pub mod atajos;

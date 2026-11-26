@@ -8,6 +8,8 @@
 //! [`PtyInferior`] abre un PTY sin proceso: GDB lo usa como terminal del programa
 //! depurado (`-inferior-tty-set`) para separar su E/S de la consola de GDB.
 
+#![warn(clippy::missing_safety_doc)]
+
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};

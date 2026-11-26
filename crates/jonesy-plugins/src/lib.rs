@@ -10,6 +10,8 @@
 //!
 //! En modo examen sólo se cargan los scripts cuyo SHA-256 figura en la lista de la cátedra.
 
+#![warn(clippy::missing_safety_doc)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};

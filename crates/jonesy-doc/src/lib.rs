@@ -6,6 +6,8 @@
 //!   dentro de una llamada (y en qué parámetro) o sobre un identificador. Ignora strings,
 //!   caracteres y comentarios; no necesita un servidor LSP.
 
+#![warn(clippy::missing_safety_doc)]
+
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
