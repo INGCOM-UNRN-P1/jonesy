@@ -20,6 +20,7 @@ import struct
 import sys
 import termios
 import time
+import traceback
 
 import pyte
 
@@ -153,6 +154,7 @@ class Relevo:
                 except OSError:
                     datos = b""
                 if not datos:
+                    os.close(self.fd)
                     self.fd = None
                     return
                 sys.stdout.buffer.write(datos)
@@ -164,17 +166,30 @@ class Relevo:
 
     def cortar(self, senal=signal.SIGHUP):
         """Corta el programa (como cuando se cierra la terminal) y espera que termine."""
-        if self.pid:
-            try:
-                os.kill(self.pid, senal)
-            except ProcessLookupError:
-                pass
-            fin = time.monotonic() + 5
-            while time.monotonic() < fin:
-                self.leer(0.1)
-                if os.waitpid(self.pid, os.WNOHANG) != (0, 0):
-                    break
-            self.pid, self.fd = None, None
+        if self.pid is None:
+            return None
+        try:
+            os.kill(self.pid, senal)
+        except ProcessLookupError:
+            pass
+        fin = time.monotonic() + 5
+        while time.monotonic() < fin:
+            self.leer(0.1)
+            pid, estado = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                self.cerrar_pty()
+                return os.waitstatus_to_exitcode(estado)
+            if self.fd is None:
+                time.sleep(0.01)
+        os.kill(self.pid, signal.SIGKILL)
+        os.waitpid(self.pid, 0)
+        self.cerrar_pty()
+        raise AssertionError(f"el proceso no terminó después de {senal.name}")
+
+    def cerrar_pty(self):
+        if self.fd is not None:
+            os.close(self.fd)
+        self.pid, self.fd = None, None
 
     # ------------------------------------------------------------ guion
 
@@ -212,6 +227,8 @@ class Relevo:
             pantalla = self.texto()
             if any(t in pantalla for t in textos):
                 return
+            if self.fd is None:
+                break
             self.leer(0.1)
         raise AssertionError(
             f"{self.caso.id}: no apareció {textos!r} en la pantalla:\n{self.texto()}"
@@ -223,6 +240,8 @@ class Relevo:
         while time.monotonic() < fin:
             if texto not in self.texto():
                 return
+            if self.fd is None:
+                break
             self.leer(0.1)
         raise AssertionError(
             f"{self.caso.id}: sigue en pantalla {texto!r}:\n{self.texto()}"
@@ -256,11 +275,20 @@ class Relevo:
         try:
             self.caso.guion(self)
             self.pausa(1.5)
+        except Exception:
+            self.registrar_fallo()
+            raise
         finally:
-            if self.fd is not None:
-                self.cortar(signal.SIGTERM)
+            if self.pid is not None:
+                self.cortar(signal.SIGHUP if self.en_shell else signal.SIGTERM)
             with open(self.marcas_ruta, "w", encoding="utf-8") as f:
                 json.dump(self.marcas, f, ensure_ascii=False)
+
+    def registrar_fallo(self):
+        paso = self.marcas[-1][1] if self.marcas else "Inicio del caso"
+        with open(self.marcas_ruta + ".error", "w", encoding="utf-8") as f:
+            f.write(f"{self.caso.id} · {paso}\n\nPantalla de la terminal\n{self.texto()}\n\n")
+            f.write(traceback.format_exc())
 
 
 def main():
@@ -268,9 +296,10 @@ def main():
     r = Relevo(caso, sys.argv[2], sys.argv[3])
     try:
         r.correr()
-    except AssertionError as e:
-        with open(sys.argv[3] + ".error", "w", encoding="utf-8") as f:
-            f.write(str(e))
+    except Exception:
+        if not os.path.exists(r.marcas_ruta + ".error"):
+            r.registrar_fallo()
+        traceback.print_exc()
         sys.exit(1)
 
 

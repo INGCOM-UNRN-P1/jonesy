@@ -1,6 +1,6 @@
 """Graba los casos de uso de jonesy con asciinema y escribe su documento.
 
-    bin/grabar-casos [CU-08 CU-11 ...] [--jonesy target/release/jonesy]
+    bin/grabar-casos [--verificar] [CU-08 CU-11 ...] [--jonesy target/release/jonesy]
 
 Para cada caso: copia el proyecto de demostración (`demo/`) a un directorio de trabajo,
 le aplica la preparación del caso, graba con `asciinema rec --headless` al relevo
@@ -11,15 +11,20 @@ descripción y los pasos con sus tiempos. Al final regenera el índice
 
 Necesita asciinema 3, Python con `pyte` (el script `bin/grabar-casos` lo resuelve con
 `uv run --with pyte`), gcc, make, gdb y valgrind.
+
+Con `--verificar`, ejecuta los guiones en una PTY temporal y reporta sus fallos.
+`--artefactos DIR` guarda la pantalla de los casos fallidos.
 """
 
 import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 CASOS_DIR = os.path.dirname(AQUI)
@@ -41,8 +46,8 @@ def anonimo(home):
     return os.path.join(os.path.dirname(home), reemplazo)
 
 
-def preparar(caso, jonesy_bin):
-    trabajo = os.path.join(TRABAJO, caso.id)
+def preparar(caso, jonesy_bin, raiz_trabajo):
+    trabajo = os.path.join(raiz_trabajo, caso.id)
     shutil.rmtree(trabajo, ignore_errors=True)
     os.makedirs(trabajo)
     tp = os.path.join(trabajo, "tp-demo")
@@ -216,6 +221,23 @@ def indice():
         "falla y muestra la pantalla de ese momento, así que sirven también como prueba de",
         "punta a punta de la interfaz. Necesita asciinema 3, `uv` (para `pyte`), gcc, make,",
         "gdb y valgrind.",
+        "",
+        "## Verificar los guiones",
+        "",
+        "```bash",
+        "bin/grabar-casos --verificar CU-02 CU-08 CU-14 CU-26 CU-29 --artefactos /tmp/casos-fallidos",
+        "```",
+        "",
+        "La verificación ejecuta los mismos guiones en una PTY y usa un directorio de",
+        "trabajo temporal. Las grabaciones, los documentos y su índice quedan intactos.",
+        "Al fallar, devuelve un código distinto de cero y muestra el último paso y la",
+        "pantalla de la terminal. Con `--artefactos`, también los deja en `CU-XX.txt`.",
+        "`--jonesy RUTA` permite usar un binario ya compilado.",
+        "Para verificar CU-32 o CU-33, incluí CU-29 antes en la misma ejecución.",
+        "",
+        "La CI ejecuta esos cinco casos y, en otro job, CU-17. Antes de CU-17 prueba",
+        "que GDB pueda detener un programa real en `main`. El modo de verificación",
+        "usa Python con `pyte` y las herramientas del caso, sin invocar asciinema.",
     ]
     with open(os.path.join(CASOS_DIR, "README.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(s) + "\n")
@@ -233,12 +255,12 @@ def duracion_cast(cast):
     return t
 
 
-def grabar(caso, jonesy_bin):
-    trabajo, env = preparar(caso, jonesy_bin)
+def grabar(caso, jonesy_bin, raiz_trabajo):
+    trabajo, env = preparar(caso, jonesy_bin, raiz_trabajo)
     nombre = f"{caso.id}-{caso.slug}"
     cast = os.path.join(CASOS_DIR, nombre + ".cast")
     marcas = os.path.join(trabajo, "marcas.json")
-    relevo = f"{sys.executable} {os.path.join(AQUI, 'relevo.py')} {caso.id} {trabajo} {marcas}"
+    relevo = shlex.join(comando_relevo(caso, trabajo, marcas))
     r = subprocess.run(
         [
             "asciinema",
@@ -269,27 +291,85 @@ def grabar(caso, jonesy_bin):
     return True, f"{minutos(duracion)}, {len(pasos)} pasos"
 
 
+def comando_relevo(caso, trabajo, marcas):
+    return [sys.executable, os.path.join(AQUI, "relevo.py"), caso.id, trabajo, marcas]
+
+
+def verificar(caso, jonesy_bin, raiz_trabajo):
+    trabajo, env = preparar(caso, jonesy_bin, raiz_trabajo)
+    env.pop("RELEVO_CUADROS", None)
+    marcas = os.path.join(trabajo, "marcas.json")
+    r = subprocess.run(
+        comando_relevo(caso, trabajo, marcas),
+        cwd=os.path.join(trabajo, "tp-demo"),
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if r.returncode != 0:
+        try:
+            with open(marcas + ".error", encoding="utf-8") as f:
+                detalle = f.read()
+        except FileNotFoundError:
+            detalle = f"El relevo salió con código {r.returncode}.\n{r.stderr}"
+        return False, detalle
+    with open(marcas, encoding="utf-8") as f:
+        return True, f"{len(json.load(f))} pasos"
+
+
+def ejecutar(args, jonesy_bin, raiz_trabajo):
+    correr = verificar if args.verificar else grabar
+    fallas = []
+    for id_ in args.casos or sorted(guiones.CASOS):
+        caso = guiones.CASOS[id_]
+        print(f"{caso.id} {caso.titulo}… ", end="", flush=True)
+        try:
+            ok, detalle = correr(caso, jonesy_bin, raiz_trabajo)
+        except (AssertionError, OSError, subprocess.SubprocessError) as e:
+            ok, detalle = False, str(e)
+        print("ok (" + detalle + ")" if ok else "FALLÓ")
+        if not ok:
+            fallas.append((id_, detalle))
+            if args.artefactos:
+                os.makedirs(args.artefactos, exist_ok=True)
+                ruta = os.path.join(args.artefactos, f"{id_}.txt")
+                with open(ruta, "w", encoding="utf-8") as f:
+                    f.write(detalle)
+    if not args.verificar:
+        indice()
+    for id_, detalle in fallas:
+        print(f"\n--- {id_} ---\n{detalle}", file=sys.stderr)
+    return 1 if fallas else 0
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("casos", nargs="*")
-    p.add_argument("--jonesy", default=os.path.join(RAIZ, "target", "release", "jonesy"))
+    p.add_argument("--jonesy", help="usar un binario ya compilado")
+    p.add_argument("--verificar", action="store_true", help="validar los guiones en una PTY")
+    p.add_argument("--artefactos", metavar="DIR", help="guardar una captura de cada caso fallido")
     a = p.parse_args()
-    if not os.path.isfile(a.jonesy):
-        subprocess.run(["cargo", "build", "--release", "-p", "jonesy-bin"], cwd=RAIZ, check=True)
-    elegidos = a.casos or sorted(guiones.CASOS)
-    fallas = []
-    for id_ in elegidos:
-        caso = guiones.CASOS[id_]
-        print(f"{caso.id} {caso.titulo}… ", end="", flush=True)
-        ok, detalle = grabar(caso, os.path.abspath(a.jonesy))
-        print("ok (" + detalle + ")" if ok else "FALLÓ")
-        if not ok:
-            fallas.append((caso.id, detalle))
-    indice()
-    for id_, detalle in fallas:
-        print(f"\n--- {id_} ---\n{detalle}", file=sys.stderr)
-    sys.exit(1 if fallas else 0)
+    if a.artefactos and not a.verificar:
+        p.error("--artefactos requiere --verificar")
+    desconocidos = sorted(set(a.casos).difference(guiones.CASOS))
+    if desconocidos:
+        p.error(f"casos desconocidos: {', '.join(desconocidos)}")
+    if a.jonesy is None:
+        subprocess.run(
+            ["cargo", "build", "--release", "--locked", "-q", "-p", "jonesy-bin"],
+            cwd=RAIZ,
+            check=True,
+        )
+        a.jonesy = os.path.join(RAIZ, "target", "release", "jonesy")
+    jonesy = os.path.abspath(a.jonesy)
+    if not os.path.isfile(jonesy) or not os.access(jonesy, os.X_OK):
+        p.error(f"no hay un binario ejecutable en {jonesy}")
+    if a.verificar:
+        with tempfile.TemporaryDirectory(prefix="casos-jonesy-") as trabajo:
+            return ejecutar(a, jonesy, trabajo)
+    return ejecutar(a, jonesy, TRABAJO)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

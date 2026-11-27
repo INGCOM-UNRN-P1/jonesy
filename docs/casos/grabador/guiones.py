@@ -12,6 +12,7 @@ Cada caso es una función que recibe el relevo (`s`) y usa:
 El docstring es la descripción del documento del caso.
 """
 
+import json
 import os
 import subprocess
 from dataclasses import dataclass, field
@@ -221,7 +222,7 @@ def desde_cu29(p):
     import shutil
     origen = os.path.join(os.path.dirname(p.trabajo), "CU-29", "tp-demo")
     assert os.path.isdir(os.path.join(origen, ".jonesy", "entrega")), \
-        "grabá antes CU-29 (deja el paquete que usa este caso)"
+        "ejecutá antes CU-29 (deja el paquete que usa este caso)"
     shutil.rmtree(p.tp)
     shutil.copytree(origen, p.tp, symlinks=True)
 
@@ -723,11 +724,11 @@ gdb queda a mano para lo avanzado.
     s.pausa(1.5)
     s.paso("F5 compila y corre hasta el breakpoint")
     s.teclas(F(5))
-    s.esperar("original", tiempo=60)
+    s.esperar("DETENIDO", tiempo=60)
     s.pausa(3)
     s.paso("F11 entra en la función copiar")
     s.teclas(F(11))
-    s.esperar("copia.c", tiempo=20)
+    s.esperar("copia.c Ln", tiempo=20)
     s.pausa(2)
     s.paso("F10 avanza de a una línea; las variables se actualizan")
     for _ in range(4):
@@ -1072,7 +1073,7 @@ copias de recuperación antes de salir. Al volver a abrir el proyecto ofrece res
     s.escribir('printf("Listo.\\n");')
     s.pausa(1.5)
     s.paso("…y se corta la terminal (como al cerrar la ventana o perder la conexión)")
-    s.cortar()
+    assert s.cortar() == 0, "jonesy no cerró correctamente tras el SIGHUP"
     s.pausa(1)
     s.jonesy(EJ3)
     s.paso("Al volver a abrir el proyecto, jonesy ofrece recuperarlos")
@@ -1165,6 +1166,14 @@ sella la bitácora y arma el paquete `.tar` con su SHA-256, que identifica la en
     s.pausa(5)
     s.teclas(ESC)
     s.salir_jonesy()
+    with open(os.path.join(s.tp, ".jonesy", "examen.json"), encoding="utf-8") as f:
+        estado = json.load(f)
+    assert estado["entregado"], "el estado del examen no quedó confirmado"
+    paquete = os.path.join(s.tp, estado["paquete"])
+    r = subprocess.run(["jonesy", "verificar", paquete, "--json"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    informe = json.loads(r.stdout)
+    assert informe["ok"] and informe["sha256"] == estado["sha256"], r.stdout
 
 
 @caso("CU-30", "pausa-del-examen", "Pausar el cronómetro del examen",

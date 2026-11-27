@@ -66,3 +66,20 @@ paso y lo que tiene que aparecer en la pantalla. Si algo no aparece, la grabaci�
 falla y muestra la pantalla de ese momento, así que sirven también como prueba de
 punta a punta de la interfaz. Necesita asciinema 3, `uv` (para `pyte`), gcc, make,
 gdb y valgrind.
+
+## Verificar los guiones
+
+```bash
+bin/grabar-casos --verificar CU-02 CU-08 CU-14 CU-26 CU-29 --artefactos /tmp/casos-fallidos
+```
+
+La verificación ejecuta los mismos guiones en una PTY y usa un directorio de
+trabajo temporal. Las grabaciones, los documentos y su índice quedan intactos.
+Al fallar, devuelve un código distinto de cero y muestra el último paso y la
+pantalla de la terminal. Con `--artefactos`, también los deja en `CU-XX.txt`.
+`--jonesy RUTA` permite usar un binario ya compilado.
+Para verificar CU-32 o CU-33, incluí CU-29 antes en la misma ejecución.
+
+La CI ejecuta esos cinco casos y, en otro job, CU-17. Antes de CU-17 prueba
+que GDB pueda detener un programa real en `main`. El modo de verificación
+usa Python con `pyte` y las herramientas del caso, sin invocar asciinema.
