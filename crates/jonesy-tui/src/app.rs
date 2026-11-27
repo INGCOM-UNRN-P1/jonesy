@@ -1790,7 +1790,7 @@ impl App {
     pub fn guardar(&mut self, i: usize) -> bool {
         let id = self.id_buffer(i);
         let b = &mut self.buffers[i].buf;
-        if b.ruta.is_none() {
+        let Some(ruta) = b.ruta.clone() else {
             // El buffer sin nombre (el del inicio, por ejemplo): se pregunta dónde guardarlo.
             if i == self.activo {
                 self.pedir_guardar_como();
@@ -1801,33 +1801,32 @@ impl App {
                 );
             }
             return false;
-        }
+        };
         if b.solo_lectura {
             return false;
         }
-        if self.proyecto.config.formato.limpiar_espacios {
-            if let Some(d) = b.limpiar_espacios_finales() {
-                self.tel(TelemetryEvent::TextDelta {
-                    buffer_id: id.clone(),
-                    offset: d.offset,
-                    inserted: d.insertado,
-                    deleted_len: d.borrados,
-                });
-            }
-        }
-        let b = &mut self.buffers[i].buf;
-        match b.guardar() {
-            Ok(bytes) => {
+        match b.guardar_con_limpieza(self.proyecto.config.formato.limpiar_espacios) {
+            Ok((bytes, delta)) => {
+                if let Some(d) = delta {
+                    self.tel(TelemetryEvent::TextDelta {
+                        buffer_id: id.clone(),
+                        offset: d.offset,
+                        inserted: d.insertado,
+                        deleted_len: d.borrados,
+                    });
+                }
                 self.tel(TelemetryEvent::BufferSave {
                     buffer_id: id,
                     total_bytes: bytes,
                 });
-                let ruta = self.buffers[i].buf.ruta.clone().unwrap();
                 self.al_guardar(&ruta, i);
                 true
             }
             Err(e) => {
-                self.avisar(format!("No se pudo guardar: {e}"), Nivel::Error);
+                self.avisar(
+                    format!("No se pudo guardar {}: {e}", self.proyecto.relativa(&ruta)),
+                    Nivel::Error,
+                );
                 false
             }
         }
@@ -1835,13 +1834,21 @@ impl App {
 
     fn guardar_todo(&mut self) -> bool {
         let mut ok = true;
+        let mut error = None;
         for i in 0..self.buffers.len() {
             if self.buffers[i].buf.modificado()
                 && self.buffers[i].buf.ruta.is_some()
                 && !self.buffers[i].buf.solo_lectura
+                && !self.guardar(i)
             {
-                ok &= self.guardar(i);
+                ok = false;
+                error = self.mensaje.clone();
             }
+        }
+        if !ok {
+            self.mensaje = error;
+            // Un guardado parcial no debe lanzar una compilación automática.
+            self.compilar_tras_guardar = false;
         }
         ok
     }
@@ -2820,8 +2827,10 @@ impl App {
             return;
         }
         if !guardado {
-            self.guardar_todo();
-            // Ya compila con todo guardado.
+            if !self.guardar_todo() {
+                return;
+            }
+            // La compilación manual ya incluye los archivos que se acaban de guardar.
             self.compilar_tras_guardar = false;
         }
         let activo = self.activo_ruta();
@@ -2873,7 +2882,9 @@ impl App {
             self.avisar("Alt+K revisa archivos .c y .h.", Nivel::Aviso);
             return;
         };
-        self.guardar(self.activo);
+        if !self.buf().buf.solo_lectura && !self.guardar(self.activo) {
+            return;
+        }
         self.salida = vec![(format!("$ {comando}"), false)];
         self.titulo_salida = "revisión del archivo".into();
         self.salida_desplazamiento = 0;
@@ -6065,12 +6076,9 @@ impl App {
             self.modal = Some(Modal::GuardarComo { texto: rel.into() });
             return;
         }
-        if let Some(Err(e)) = ruta.parent().map(std::fs::create_dir_all) {
-            self.avisar(format!("No se pudo crear la carpeta: {e}"), Nivel::Error);
-            return;
-        }
         let i = self.activo;
         let b = &mut self.buffers[i].buf;
+        let lenguaje = b.lenguaje;
         b.ruta = Some(ruta.clone());
         b.lenguaje = jonesy_core::buffer::Lenguaje::de_ruta(&ruta);
         if self.guardar(i) {
@@ -6082,9 +6090,7 @@ impl App {
             // No se pudo escribir: el buffer vuelve a su archivo de antes.
             let b = &mut self.buffers[i].buf;
             b.ruta = actual;
-            if let Some(r) = b.ruta.clone() {
-                b.lenguaje = jonesy_core::buffer::Lenguaje::de_ruta(&r);
-            }
+            b.lenguaje = lenguaje;
         }
     }
 

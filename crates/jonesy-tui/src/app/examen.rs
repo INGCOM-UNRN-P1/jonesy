@@ -23,6 +23,13 @@ impl App {
             self.avisar(msg, Nivel::Info);
             return;
         }
+        if e.entregando {
+            self.avisar("Ya hay una entrega en curso.", Nivel::Aviso);
+            return;
+        }
+        if self.pedir_guardar_para_entrega() {
+            return;
+        }
         let verificar = self
             .proyecto
             .comando_verificar()
@@ -36,6 +43,24 @@ impl App {
             mensaje,
             que: Confirmacion::Entregar,
         });
+    }
+
+    /// Si queda texto sin ruta, pide un nombre antes de mostrar la vista previa.
+    fn pedir_guardar_para_entrega(&mut self) -> bool {
+        let Some(i) = self
+            .buffers
+            .iter()
+            .position(|b| b.buf.ruta.is_none() && b.buf.modificado() && !b.buf.solo_lectura)
+        else {
+            return false;
+        };
+        self.cambiar_buffer(i);
+        self.pedir_guardar_como();
+        self.avisar(
+            "Guardá el archivo y volvé a pedir la entrega con F12.",
+            Nivel::Aviso,
+        );
+        true
     }
 
     /// Qué archivos van en el paquete y cómo quedaron la última compilación y las últimas
@@ -102,7 +127,9 @@ impl App {
     }
 
     pub(super) fn entregar(&mut self) {
-        self.guardar_todo();
+        if self.pedir_guardar_para_entrega() || !self.guardar_todo() {
+            return;
+        }
         if let Some(e) = &mut self.examen {
             e.entregando = true;
         }

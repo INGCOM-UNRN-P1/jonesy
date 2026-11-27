@@ -3052,6 +3052,143 @@ fn entrega_avisa_si_no_compila() {
 }
 
 #[test]
+#[cfg(unix)]
+fn compilacion_espera_a_que_se_puedan_guardar_los_cambios() {
+    let dir = proyecto(&[
+        ("main.c", MAIN),
+        ("otro.c", "int otro;\n"),
+        (
+            ".jonesy.toml",
+            "[compilar]\ncomando = 'cat main.c'\n[formato]\nlimpiar_espacios = true\n[ripley]\nactivo = false\n",
+        ),
+    ]);
+    let (mut a, rx) = app(dir.path(), false);
+    let ruta = dir.path().join("main.c");
+    let copia = dir.path().join("main.original");
+    a.abrir_archivo(&ruta, true).unwrap();
+    a.evento(Event::Paste("// versión nueva  \n".into()));
+    let texto = a.buf().buf.contenido();
+    a.abrir_archivo(&dir.path().join("otro.c"), true).unwrap();
+    a.evento(Event::Paste("// otro cambio\n".into()));
+    a.abrir_archivo(&ruta, true).unwrap();
+    a.compilar_al_guardar = true;
+    std::fs::rename(&ruta, &copia).unwrap();
+    std::fs::create_dir(&ruta).unwrap();
+
+    tecla(&mut a, KeyCode::F(6), KeyModifiers::NONE);
+    a.tic();
+    assert!(!a.tareas_en_curso().iter().any(|t| t == "compilando"));
+    assert!(a
+        .mensaje
+        .as_ref()
+        .unwrap()
+        .0
+        .contains("No se pudo guardar main.c"));
+    assert_eq!(a.buf().buf.contenido(), texto);
+    assert!(a.buf().buf.modificado());
+    assert!(!a.buf().buf.solo_lectura);
+    assert_eq!(std::fs::read_to_string(&copia).unwrap(), MAIN);
+    assert!(std::fs::read_to_string(dir.path().join("otro.c"))
+        .unwrap()
+        .contains("// otro cambio"));
+    tecla(&mut a, KeyCode::Char('k'), KeyModifiers::ALT);
+    assert!(!a.tareas_en_curso().iter().any(|t| t == "compilando"));
+
+    std::fs::remove_dir(&ruta).unwrap();
+    std::fs::rename(&copia, &ruta).unwrap();
+    tecla(&mut a, KeyCode::F(6), KeyModifiers::NONE);
+    esperar(&mut a, &rx, |a| {
+        a.salida.iter().any(|(l, _)| l == "// versión nueva")
+    });
+    assert!(!a.buf().buf.modificado());
+    assert!(std::fs::read_to_string(&ruta)
+        .unwrap()
+        .starts_with("// versión nueva\n"));
+}
+
+#[test]
+#[cfg(unix)]
+fn entrega_espera_a_que_se_puedan_guardar_los_cambios() {
+    let dir = proyecto(&[
+        ("main.c", MAIN),
+        (
+            ".jonesy.toml",
+            "[examen]\nverificar = 'cat main.c > verificado'\n[ripley]\nactivo = false\n",
+        ),
+    ]);
+    let (mut a, rx) = app(dir.path(), true);
+    let ruta = dir.path().join("main.c");
+    let copia = dir.path().join("main.original");
+    let verificado = dir.path().join("verificado");
+    a.evento(Event::Paste("// versión nueva\n".into()));
+    let texto = a.buf().buf.contenido();
+
+    tecla(&mut a, KeyCode::F(12), KeyModifiers::NONE);
+    assert!(matches!(a.modal, Some(Modal::Confirmar { .. })));
+    std::fs::rename(&ruta, &copia).unwrap();
+    std::fs::create_dir(&ruta).unwrap();
+    tecla(&mut a, KeyCode::Char('s'), KeyModifiers::NONE);
+    assert!(!a.examen.as_ref().unwrap().entregando);
+    assert!(!a.examen_entregado());
+    assert!(!verificado.exists());
+    assert!(!dir.path().join(".jonesy/entrega").exists());
+    assert!(a
+        .mensaje
+        .as_ref()
+        .unwrap()
+        .0
+        .contains("No se pudo guardar main.c"));
+    assert_eq!(a.buf().buf.contenido(), texto);
+    assert!(a.buf().buf.modificado());
+    assert!(!a.buf().buf.solo_lectura);
+
+    std::fs::remove_dir(&ruta).unwrap();
+    std::fs::rename(&copia, &ruta).unwrap();
+    tecla(&mut a, KeyCode::F(12), KeyModifiers::NONE);
+    tecla(&mut a, KeyCode::Char('s'), KeyModifiers::NONE);
+    esperar(&mut a, &rx, |a| a.examen_entregado());
+    assert_eq!(std::fs::read_to_string(verificado).unwrap(), texto);
+    let estado = &a.examen.as_ref().unwrap().estado;
+    let paquete = dir.path().join(estado.paquete.as_ref().unwrap());
+    let mut tar = tar::Archive::new(std::fs::File::open(paquete).unwrap());
+    let mut entrada = tar
+        .entries()
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|e| e.path().unwrap() == Path::new("entrega/main.c"))
+        .unwrap();
+    let mut entregado = String::new();
+    std::io::Read::read_to_string(&mut entrada, &mut entregado).unwrap();
+    assert_eq!(entregado, texto);
+}
+
+#[test]
+fn entrega_pide_ruta_para_el_buffer_sin_nombre_antes_de_confirmar() {
+    let dir = proyecto(&[(".jonesy.toml", "[ripley]\nactivo = false\n")]);
+    let (mut a, _rx) = app(dir.path(), true);
+    assert!(a.buf().buf.ruta.is_none());
+    escribir(&mut a, "int x;");
+    tecla(&mut a, KeyCode::F(12), KeyModifiers::NONE);
+    assert!(matches!(&a.modal, Some(Modal::GuardarComo { texto }) if texto == "main.c"));
+    tecla(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.buf().buf.modificado());
+    assert!(!a.examen_entregado());
+    assert!(!dir.path().join("main.c").exists());
+
+    tecla(&mut a, KeyCode::F(12), KeyModifiers::NONE);
+    tecla(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("main.c")).unwrap(),
+        "int x;"
+    );
+    assert!(!a.examen_entregado());
+    tecla(&mut a, KeyCode::F(12), KeyModifiers::NONE);
+    assert!(
+        matches!(&a.modal, Some(Modal::Confirmar { mensaje, .. }) if mensaje.contains("· main.c"))
+    );
+}
+
+#[test]
 fn pausa_del_examen_con_codigo_del_docente() {
     let hash = jonesy_core::sha256_hex(b"profe123");
     let dir = proyecto(&[

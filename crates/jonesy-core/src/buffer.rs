@@ -832,20 +832,25 @@ impl Buffer {
     /// Saca los espacios y tabs del final de cada línea (al guardar, si se pide). En
     /// Markdown no: dos espacios al final son un salto de línea.
     pub fn limpiar_espacios_finales(&mut self) -> Option<Delta> {
-        if self.lenguaje == Lenguaje::Markdown {
+        let limpio = self.texto_limpio(&self.contenido())?;
+        self.aplicar_limpieza(&limpio)
+    }
+
+    fn texto_limpio(&self, texto: &str) -> Option<String> {
+        if self.lenguaje == Lenguaje::Markdown || self.solo_lectura {
             return None;
         }
-        let texto = self.contenido();
         let limpio: String = texto
             .split('\n')
             .map(|l| l.trim_end_matches([' ', '\t']))
             .collect::<Vec<_>>()
             .join("\n");
-        if limpio == texto {
-            return None;
-        }
+        (limpio != texto).then_some(limpio)
+    }
+
+    fn aplicar_limpieza(&mut self, limpio: &str) -> Option<Delta> {
         let (fila, col) = self.linea_columna();
-        let d = self.aplicar(0, self.largo(), &limpio, 0, false);
+        let d = self.aplicar(0, self.largo(), limpio, 0, false);
         let f = fila.min(self.lineas().saturating_sub(1));
         self.cursor = self.linea_columna_a_pos(f, col.min(self.largo_linea(f)));
         d
@@ -944,12 +949,27 @@ impl Buffer {
 
     /// Guarda de forma atómica: archivo temporal en el mismo directorio, fsync y rename.
     pub fn guardar(&mut self) -> std::io::Result<usize> {
-        let ruta = self.ruta.clone().ok_or_else(|| {
+        self.guardar_con_limpieza(false).map(|(bytes, _)| bytes)
+    }
+
+    /// Aplica al buffer la limpieza opcional sólo después de escribir con éxito.
+    pub fn guardar_con_limpieza(
+        &mut self,
+        limpiar: bool,
+    ) -> std::io::Result<(usize, Option<Delta>)> {
+        let ruta = self.ruta.as_deref().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "el buffer no tiene ruta")
         })?;
-        let bytes = guardar_atomico(&ruta, self.texto.to_string().as_bytes())?;
+        let texto = self.contenido();
+        let limpio = if limpiar {
+            self.texto_limpio(&texto)
+        } else {
+            None
+        };
+        let bytes = guardar_atomico(ruta, limpio.as_deref().unwrap_or(&texto).as_bytes())?;
+        let delta = limpio.and_then(|limpio| self.aplicar_limpieza(&limpio));
         self.version_guardada = self.version;
-        Ok(bytes)
+        Ok((bytes, delta))
     }
 
     pub fn marcar_guardado(&mut self) {
@@ -978,27 +998,32 @@ fn es_regla_make(linea: &str) -> bool {
     }
 }
 
-/// Escritura atómica: `.<nombre>.jonesy-tmp` + fsync + rename (+ fsync del directorio).
+/// Escritura atómica: temporal único + fsync + rename (+ fsync del directorio).
 pub fn guardar_atomico(ruta: &Path, datos: &[u8]) -> std::io::Result<usize> {
     let dir = ruta
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
-    let nombre = ruta
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = dir.join(format!(".{nombre}.jonesy-tmp"));
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(datos)?;
-        f.sync_all()?;
+    let permisos = match fs::metadata(ruta) {
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let mut opciones = tempfile::Builder::new();
+    opciones.prefix(".jonesy-tmp-");
+    #[cfg(unix)]
+    if permisos.is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        opciones.permissions(fs::Permissions::from_mode(0o666));
     }
-    if let Ok(meta) = fs::metadata(ruta) {
-        let _ = fs::set_permissions(&tmp, meta.permissions());
+    let mut tmp = opciones.tempfile_in(dir)?;
+    tmp.write_all(datos)?;
+    if let Some(permisos) = permisos {
+        tmp.as_file().set_permissions(permisos)?;
     }
-    fs::rename(&tmp, ruta)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(ruta).map_err(|e| e.error)?;
     if let Ok(d) = fs::File::open(dir) {
         let _ = d.sync_all();
     }
@@ -1266,7 +1291,34 @@ mod tests {
         assert_eq!(b.guardar().unwrap(), 7);
         assert!(!b.modificado());
         assert_eq!(fs::read_to_string(&ruta).unwrap(), "int x;\n");
-        assert!(!dir.path().join(".a.c.jonesy-tmp").exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn guardados_concurrentes_escriben_versiones_completas() {
+        let dir = tempfile::tempdir().unwrap();
+        let ruta = dir.path().join("a.c");
+        let temporal_viejo = dir.path().join(".a.c.jonesy-tmp");
+        fs::write(&temporal_viejo, b"otro guardado").unwrap();
+        let barrera = std::sync::Barrier::new(2);
+        let versiones = [vec![b'a'; 256 * 1024], vec![b'b'; 256 * 1024]];
+        std::thread::scope(|hilos| {
+            for version in &versiones {
+                let (ruta, barrera) = (&ruta, &barrera);
+                hilos.spawn(move || {
+                    barrera.wait();
+                    assert_eq!(guardar_atomico(ruta, version).unwrap(), version.len());
+                });
+            }
+        });
+        assert!(versiones.contains(&fs::read(&ruta).unwrap()));
+        assert_eq!(fs::read(&temporal_viejo).unwrap(), b"otro guardado");
+
+        let carpeta = dir.path().join("no-es-un-archivo");
+        fs::create_dir(&carpeta).unwrap();
+        assert!(guardar_atomico(&carpeta, b"error").is_err());
+        assert!(carpeta.is_dir());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
     }
 
     #[test]
