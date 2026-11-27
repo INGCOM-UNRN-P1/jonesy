@@ -12,7 +12,7 @@
 #![warn(clippy::missing_safety_doc)]
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
@@ -169,30 +169,38 @@ impl Cadena {
 
 enum Mensaje {
     Evento(TelemetryEvent, u64),
-    Sincronizar(Option<Sender<()>>),
+    Sincronizar(Sender<io::Result<()>>),
     Cerrar,
 }
 
 /// Escritor asíncrono de la bitácora.
 pub struct Telemetria {
     tx: Sender<Mensaje>,
-    hilo: Option<JoinHandle<()>>,
+    hilo: Option<JoinHandle<io::Result<()>>>,
     ruta: PathBuf,
 }
 
 impl Telemetria {
     /// Abre (o continúa) la bitácora en `ruta` y arranca el hilo de E/S.
-    pub fn abrir(ruta: impl Into<PathBuf>) -> std::io::Result<Telemetria> {
+    pub fn abrir(ruta: impl Into<PathBuf>) -> io::Result<Telemetria> {
         let ruta = ruta.into();
-        if let Some(dir) = ruta.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let cadena = Cadena::desde_archivo(&ruta)?;
-        let archivo = OpenOptions::new().create(true).append(true).open(&ruta)?;
+        let archivo = abrir_archivo(&ruta)?;
+        Self::iniciar(ruta, Some(archivo))
+    }
+
+    /// Conserva los eventos en memoria mientras no se pueda abrir la bitácora.
+    pub fn abrir_reintentable(ruta: impl Into<PathBuf>) -> io::Result<Telemetria> {
+        let ruta = ruta.into();
+        let archivo = abrir_archivo(&ruta).ok();
+        Self::iniciar(ruta, archivo)
+    }
+
+    fn iniciar(ruta: PathBuf, archivo: Option<(File, Cadena)>) -> io::Result<Telemetria> {
         let (tx, rx) = mpsc::channel();
+        let destino = ruta.clone();
         let hilo = std::thread::Builder::new()
             .name("jonesy-telemetria".into())
-            .spawn(move || bucle_escritura(rx, archivo, cadena))?;
+            .spawn(move || bucle_escritura(rx, destino, archivo))?;
         Ok(Telemetria {
             tx,
             hilo: Some(hilo),
@@ -204,49 +212,100 @@ impl Telemetria {
         &self.ruta
     }
 
-    /// Encola un evento (no bloquea).
+    /// Encola un evento (no bloquea). La barrera de sincronización comprueba la escritura.
     pub fn registrar(&self, evento: TelemetryEvent) {
         let _ = self.tx.send(Mensaje::Evento(evento, ahora_micros()));
     }
 
-    /// Vacía el búfer y sincroniza el archivo; espera a que termine.
-    pub fn sincronizar(&self) {
+    /// Persiste los eventos encolados hasta esta barrera o devuelve el error de E/S.
+    pub fn sincronizar(&self) -> io::Result<()> {
         let (tx, rx) = mpsc::channel();
-        if self.tx.send(Mensaje::Sincronizar(Some(tx))).is_ok() {
-            let _ = rx.recv_timeout(Duration::from_secs(5));
-        }
+        self.tx
+            .send(Mensaje::Sincronizar(tx))
+            .map_err(io::Error::other)?;
+        rx.recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?
     }
 
     /// Cierra la bitácora: vacía, sincroniza y espera al hilo.
-    pub fn cerrar(mut self) {
-        self.terminar();
+    pub fn cerrar(mut self) -> io::Result<()> {
+        self.terminar()
     }
 
-    fn terminar(&mut self) {
-        let _ = self.tx.send(Mensaje::Cerrar);
+    fn terminar(&mut self) -> io::Result<()> {
         if let Some(hilo) = self.hilo.take() {
-            let _ = hilo.join();
+            let _ = self.tx.send(Mensaje::Cerrar);
+            hilo.join()
+                .map_err(|_| io::Error::other("falló el hilo de la bitácora"))??;
         }
+        Ok(())
     }
 }
 
 impl Drop for Telemetria {
     fn drop(&mut self) {
-        self.terminar();
+        let _ = self.terminar();
     }
 }
 
-fn bucle_escritura(rx: Receiver<Mensaje>, archivo: File, mut cadena: Cadena) {
-    let mut salida = BufWriter::new(archivo);
-    let mut pendientes = 0usize;
-    let vaciar = |salida: &mut BufWriter<File>, sincronizar: bool| {
-        let _ = salida.flush();
-        if sincronizar {
-            let _ = salida.get_ref().sync_data();
+fn abrir_archivo(ruta: &Path) -> io::Result<(File, Cadena)> {
+    if let Some(dir) = ruta.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if std::fs::metadata(ruta).is_ok_and(|m| !m.is_file()) {
+        return Err(io::Error::other("la bitácora debe ser un archivo regular"));
+    }
+    let cadena = Cadena::desde_archivo(ruta)?;
+    let archivo = OpenOptions::new().create(true).append(true).open(ruta)?;
+    Ok((archivo, cadena))
+}
+
+/// Consume sólo los bytes que el sistema aceptó, incluso si falla a mitad de un registro.
+fn escribir_pendientes(mut archivo: impl Write, pendientes: &mut Vec<u8>) -> io::Result<()> {
+    let mut escritos = 0;
+    let resultado = loop {
+        if escritos == pendientes.len() {
+            break Ok(());
+        }
+        match archivo.write(&pendientes[escritos..]) {
+            Ok(0) => break Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => escritos += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => break Err(e),
         }
     };
+    pendientes.drain(..escritos);
+    resultado
+}
+
+fn bucle_escritura(
+    rx: Receiver<Mensaje>,
+    ruta: PathBuf,
+    mut archivo: Option<(File, Cadena)>,
+) -> io::Result<()> {
+    let mut eventos = Vec::new();
+    let mut bytes = Vec::new();
+    let mut sucio = false;
+    let mut vaciar = |eventos: &mut Vec<_>, sincronizar: bool| -> io::Result<()> {
+        if archivo.is_none() {
+            archivo = Some(abrir_archivo(&ruta)?);
+        }
+        let (archivo, cadena) = archivo.as_mut().unwrap();
+        for (evento, ts) in eventos.drain(..) {
+            writeln!(bytes, "{}", cadena.sellar(evento, ts))?;
+        }
+        sucio |= !bytes.is_empty();
+        escribir_pendientes(&mut *archivo, &mut bytes)?;
+        if sincronizar && sucio {
+            archivo.sync_data()?;
+            sucio = false;
+        }
+        Ok(())
+    };
+
+    let mut lote = 0;
     loop {
-        let mensaje = if pendientes > 0 {
+        let mensaje = if lote > 0 {
             rx.recv_timeout(VENTANA)
         } else {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -254,31 +313,23 @@ fn bucle_escritura(rx: Receiver<Mensaje>, archivo: File, mut cadena: Cadena) {
         match mensaje {
             Ok(Mensaje::Evento(evento, ts)) => {
                 let sincronizar = evento.fuerza_sincronizacion();
-                let linea = cadena.sellar(evento, ts);
-                let _ = writeln!(salida, "{linea}");
-                pendientes += 1;
-                if sincronizar {
-                    vaciar(&mut salida, true);
-                    pendientes = 0;
-                } else if pendientes >= LOTE {
-                    vaciar(&mut salida, false);
-                    pendientes = 0;
+                eventos.push((evento, ts));
+                lote += 1;
+                if sincronizar || lote >= LOTE {
+                    let _ = vaciar(&mut eventos, sincronizar);
+                    lote = 0;
                 }
             }
             Ok(Mensaje::Sincronizar(ack)) => {
-                vaciar(&mut salida, true);
-                pendientes = 0;
-                if let Some(ack) = ack {
-                    let _ = ack.send(());
-                }
+                let _ = ack.send(vaciar(&mut eventos, true));
+                lote = 0;
             }
             Err(RecvTimeoutError::Timeout) => {
-                vaciar(&mut salida, false);
-                pendientes = 0;
+                let _ = vaciar(&mut eventos, false);
+                lote = 0;
             }
             Ok(Mensaje::Cerrar) | Err(RecvTimeoutError::Disconnected) => {
-                vaciar(&mut salida, true);
-                return;
+                return vaciar(&mut eventos, true);
             }
         }
     }
@@ -304,7 +355,12 @@ impl Verificacion {
 }
 
 /// Verifica la cadena completa: secuencia, `prev_hash` y `payload_hash` de cada línea.
-pub fn verificar(ruta: &Path) -> std::io::Result<Verificacion> {
+pub fn verificar(ruta: &Path) -> io::Result<Verificacion> {
+    verificar_lector(BufReader::new(File::open(ruta)?))
+}
+
+/// Verifica exactamente los bytes del lector, sin volver a abrir la bitácora.
+pub fn verificar_lector(lector: impl BufRead) -> io::Result<Verificacion> {
     let mut v = Verificacion {
         registros: 0,
         ultimo_hash: HASH_INICIAL.to_string(),
@@ -315,7 +371,7 @@ pub fn verificar(ruta: &Path) -> std::io::Result<Verificacion> {
         cerrada: false,
     };
     let mut esperado_seq = 0u64;
-    for (i, linea) in BufReader::new(File::open(ruta)?).lines().enumerate() {
+    for (i, linea) in lector.lines().enumerate() {
         let linea = linea?;
         let n = i + 1;
         if linea.trim().is_empty() {
@@ -349,16 +405,13 @@ pub fn verificar(ruta: &Path) -> std::io::Result<Verificacion> {
             v.error = Some((n, "el hash del evento no coincide con su contenido".into()));
             return Ok(v);
         }
+        v.cerrada = matches!(registro.event, TelemetryEvent::SessionEnd { .. });
         match &registro.event {
             TelemetryEvent::BracketedPaste { length, .. } => {
                 v.pegados += 1;
                 v.caracteres_pegados += length;
             }
-            TelemetryEvent::SessionStart { .. } => {
-                v.sesiones += 1;
-                v.cerrada = false;
-            }
-            TelemetryEvent::SessionEnd { .. } => v.cerrada = true,
+            TelemetryEvent::SessionStart { .. } => v.sesiones += 1,
             _ => {}
         }
         v.ultimo_hash = sha256_hex(linea.as_bytes());
@@ -383,6 +436,54 @@ pub fn leer(ruta: &Path) -> std::io::Result<Vec<TelemetryRecord>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retoma_la_bitacora_si_el_archivo_no_se_pudo_abrir() {
+        let dir = tempfile::tempdir().unwrap();
+        let ruta = dir.path().join("telemetry.log");
+        std::fs::create_dir(&ruta).unwrap();
+        let t = Telemetria::abrir_reintentable(&ruta).unwrap();
+        t.registrar(TelemetryEvent::SessionStart {
+            user: "ana".into(),
+            exam_mode: true,
+        });
+        assert!(t.sincronizar().is_err());
+        std::fs::remove_dir(&ruta).unwrap();
+        t.registrar(TelemetryEvent::SessionEnd {
+            reason: "entrega".into(),
+        });
+        t.cerrar().unwrap();
+        let resultado = verificar(&ruta).unwrap();
+        assert!(resultado.integra() && resultado.cerrada);
+        assert_eq!(resultado.registros, 2);
+    }
+
+    #[test]
+    fn reintenta_solo_los_bytes_que_no_se_escribieron() {
+        struct EscrituraParcial(Vec<u8>);
+
+        impl Write for EscrituraParcial {
+            fn write(&mut self, datos: &[u8]) -> io::Result<usize> {
+                if !self.0.is_empty() {
+                    return Err(io::Error::other("falló la escritura"));
+                }
+                self.0.extend_from_slice(&datos[..2]);
+                Ok(2)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut pendientes = b"abcdef".to_vec();
+        let mut disco = EscrituraParcial(Vec::new());
+        assert!(escribir_pendientes(&mut disco, &mut pendientes).is_err());
+        assert_eq!(pendientes, b"cdef");
+        escribir_pendientes(&mut disco.0, &mut pendientes).unwrap();
+        assert_eq!(disco.0, b"abcdef");
+        assert!(pendientes.is_empty());
+    }
 
     fn delta(texto: &str, offset: usize) -> TelemetryEvent {
         TelemetryEvent::TextDelta {
@@ -414,7 +515,7 @@ mod tests {
             t.registrar(TelemetryEvent::SessionEnd {
                 reason: "entrega".into(),
             });
-            t.cerrar();
+            t.cerrar().unwrap();
         }
         let v = verificar(&ruta).unwrap();
         assert!(v.integra(), "{:?}", v.error);
@@ -439,7 +540,7 @@ mod tests {
         for i in 0..5 {
             t.registrar(delta("y", i));
         }
-        t.cerrar();
+        t.cerrar().unwrap();
         let lineas: Vec<String> = std::fs::read_to_string(&ruta)
             .unwrap()
             .lines()
@@ -463,7 +564,7 @@ mod tests {
         {
             let t = Telemetria::abrir(&ruta).unwrap();
             t.registrar(delta("b", 1));
-            t.sincronizar();
+            t.sincronizar().unwrap();
         }
         let v = verificar(&ruta).unwrap();
         assert!(v.integra(), "{:?}", v.error);
@@ -484,6 +585,6 @@ mod tests {
             std::fs::read_to_string(&ruta).unwrap().lines().count(),
             LOTE
         );
-        t.cerrar();
+        t.cerrar().unwrap();
     }
 }

@@ -158,7 +158,7 @@ impl App {
         });
         let log = self.proyecto.dir_estado().join("telemetry.log");
         if let Some(t) = self.telemetria.take() {
-            t.cerrar();
+            let _ = t.cerrar();
         }
         let sello = jonesy_telemetry::verificar(&log).ok();
         let telemetria = sello.as_ref().map(|v| {

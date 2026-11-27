@@ -577,7 +577,7 @@ mod tests {
         t.registrar(TelemetryEvent::SessionEnd {
             reason: "salida".into(),
         });
-        t.cerrar();
+        t.cerrar().unwrap();
         let mut r = Reproductor::abrir(&log).unwrap();
         assert!(r.verificacion.integra());
         r.tecla(KeyCode::End);

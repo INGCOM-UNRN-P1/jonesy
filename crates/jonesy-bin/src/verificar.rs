@@ -207,7 +207,7 @@ mod tests {
         t.registrar(TelemetryEvent::SessionEnd {
             reason: "entrega".into(),
         });
-        t.cerrar();
+        t.cerrar().unwrap();
         let v = jonesy_telemetry::verificar(&log).unwrap();
         let p = jonesy_core::Proyecto::abrir(d.path());
         let paq = jonesy_core::entrega::empaquetar(

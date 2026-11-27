@@ -156,7 +156,7 @@ pub fn telemetria() -> anyhow::Result<ExitCode> {
         tiempos.push(ini.elapsed());
     }
     let ini = Instant::now();
-    t.cerrar();
+    t.cerrar()?;
     let cierre = ini.elapsed().as_secs_f64() * 1000.0;
     tiempos.sort();
     let p50 = tiempos[n / 2].as_secs_f64() * 1000.0;
@@ -272,7 +272,7 @@ pub fn plugins(dir: &Path) -> anyhow::Result<ExitCode> {
     }
     let (_, propio) = rss_mib(None);
     let (worker, _) = rss_mib(sup.pid());
-    tel.cerrar();
+    tel.cerrar()?;
     println!("worker lanzado y primera llamada en {arranque:.1} ms; RSS jonesy {propio:.1} MiB (antes {base:.1}) + worker {worker:.1} MiB");
     salida(informar(
         "RSS jonesy + worker Python",

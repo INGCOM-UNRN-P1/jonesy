@@ -3766,7 +3766,9 @@ impl App {
             t.registrar(TelemetryEvent::SessionEnd {
                 reason: razon.into(),
             });
-            t.cerrar();
+            if let Err(e) = t.cerrar() {
+                eprintln!("No se pudo cerrar la bitácora: {e}");
+            }
         }
     }
 
