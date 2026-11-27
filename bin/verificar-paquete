@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Comprueba el contenido del paquete y, en su plataforma, arranca el binario extraído."""
+
+import argparse
+import hashlib
+import json
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path
+
+FORMATOS = {
+    "linux-x86_64": ("jonesy", ".tar.gz"),
+    "linux-x86_64-musl": ("jonesy", ".tar.gz"),
+    "macos-universal": ("jonesy", ".tar.gz"),
+    "windows-x86_64": ("jonesy.exe", ".zip"),
+}
+
+
+def leer_binario(paquete, carpeta, ejecutable, extension):
+    requeridos = {f"{carpeta}/{n}" for n in (ejecutable, "README.md", "LICENSE", "ejemplo.jonesy.toml")}
+    if extension == ".zip":
+        with zipfile.ZipFile(paquete) as archivo:
+            nombres = [e.filename for e in archivo.infolist() if not e.is_dir()]
+            if sorted(nombres) != sorted(requeridos):
+                raise ValueError(f"contenido ZIP inesperado: {nombres}")
+            if danado := archivo.testzip():
+                raise ValueError(f"CRC inválido para {danado}")
+            return archivo.read(f"{carpeta}/{ejecutable}")
+    with tarfile.open(paquete, "r:gz") as archivo:
+        entradas = [e for e in archivo if not e.isdir()]
+        nombres = [e.name for e in entradas]
+        if sorted(nombres) != sorted(requeridos) or not all(e.isfile() for e in entradas):
+            raise ValueError(f"contenido TAR inesperado: {nombres}")
+        entrada = archivo.getmember(f"{carpeta}/{ejecutable}")
+        if not entrada.mode & 0o111:
+            raise ValueError(f"{ejecutable} no tiene permisos de ejecución en el TAR")
+        with archivo.extractfile(entrada) as binario:
+            return binario.read()
+
+
+def probar(datos, ejecutable, version, plataforma):
+    with tempfile.TemporaryDirectory(prefix="jonesy-paquete-") as directorio:
+        binario = Path(directorio) / ejecutable
+        binario.write_bytes(datos)
+        binario.chmod(0o755)
+        if plataforma == "macos-universal":
+            subprocess.run(["lipo", "-verify_arch", "x86_64", "arm64", binario], check=True)
+        comando = [str(binario)]
+        salida = subprocess.run(
+            [*comando, "--version"], cwd=directorio, check=True, capture_output=True, text=True, timeout=30
+        )
+        if salida.stdout.strip() != f"jonesy {version}":
+            raise ValueError(f"versión inesperada: {salida.stdout.strip()!r}")
+        doctor = subprocess.run(
+            [*comando, "doctor", "--json"], cwd=directorio, capture_output=True, text=True,
+            encoding="utf-8", timeout=90
+        )
+        if doctor.returncode not in (0, 1):
+            raise ValueError(f"doctor salió con {doctor.returncode}: {doctor.stderr.strip()}")
+        informe = json.loads(doctor.stdout)
+        if (
+            not isinstance(informe, dict)
+            or informe.get("herramienta") != "jonesy"
+            or informe.get("schema_version") != "1.0.0"
+            or not informe.get("chequeos")
+        ):
+            raise ValueError("doctor no emitió el informe esperado")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("paquete", type=Path)
+    parser.add_argument("version")
+    parser.add_argument("plataforma", choices=FORMATOS)
+    parser.add_argument("--solo-contenido", action="store_true", help="inspeccionar un paquete de otro sistema")
+    args = parser.parse_args()
+    ejecutable, extension = FORMATOS[args.plataforma]
+    carpeta = f"jonesy-{args.version}-{args.plataforma}"
+    if args.paquete.name != carpeta + extension:
+        parser.error(f"se esperaba un archivo llamado {carpeta}{extension}")
+    try:
+        datos = leer_binario(args.paquete, carpeta, ejecutable, extension)
+        if not datos:
+            raise ValueError("el ejecutable está vacío")
+        if not args.solo_contenido:
+            probar(datos, ejecutable, args.version, args.plataforma)
+        with args.paquete.open("rb") as archivo:
+            digest = hashlib.file_digest(archivo, "sha256").hexdigest()
+    except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as error:
+        print(f"{args.paquete}: {error}", file=sys.stderr)
+        return 1
+    print(f"{digest}  {args.paquete.name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -97,6 +97,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.targets }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - name: musl-tools
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -113,12 +116,6 @@ jobs:
           else
             cargo build --release --locked -p jonesy-bin --target ${{ matrix.target }}
           fi
-      - name: El binario arranca
-        shell: bash
-        run: |
-          bin="target/${{ matrix.target }}/release/${{ matrix.exe }}"
-          "$bin" --version
-          "$bin" --version | grep -q "${{ needs.version.outputs.version }}"
       - name: Empaquetar
         id: paquete
         shell: bash
@@ -133,33 +130,84 @@ jobs:
             7z a -tzip "$nombre.zip" "$nombre" > /dev/null
             echo "archivo=dist/$nombre.zip" >> "$GITHUB_OUTPUT"
           else
-            tar -czf "$nombre.tar.gz" "$nombre"
+            COPYFILE_DISABLE=1 tar -czf "$nombre.tar.gz" "$nombre"
             echo "archivo=dist/$nombre.tar.gz" >> "$GITHUB_OUTPUT"
           fi
+      - name: Comprobar el paquete y ejecutar jonesy desde el archivo extraído
+        shell: bash
+        env:
+          PAQUETE: ${{ steps.paquete.outputs.archivo }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PLATAFORMA: ${{ matrix.nombre }}
+        run: python bin/verificar-paquete "$PAQUETE" "$VERSION" "$PLATAFORMA" > "$PAQUETE.sha256"
       - uses: actions/upload-artifact@v7
         with:
-          name: jonesy-${{ matrix.nombre }}
-          path: ${{ steps.paquete.outputs.archivo }}
+          name: paquete-${{ matrix.nombre }}
+          path: |
+            ${{ steps.paquete.outputs.archivo }}
+            ${{ steps.paquete.outputs.archivo }}.sha256
+          if-no-files-found: error
+
+  verificar:
+    name: verificar la distribución
+    needs: [version, binarios]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: paquete-*
+          merge-multiple: true
+      - name: Verificar los cuatro paquetes y escribir SHA256SUMS
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd dist
+          paquetes=(
+            "jonesy-$VERSION-linux-x86_64-musl.tar.gz"
+            "jonesy-$VERSION-linux-x86_64.tar.gz"
+            "jonesy-$VERSION-macos-universal.tar.gz"
+            "jonesy-$VERSION-windows-x86_64.zip"
+          )
+          # Cada plataforma aporta el paquete y el hash que generó después del smoke test.
+          esperados=()
+          for paquete in "${paquetes[@]}"; do
+            esperados+=("$paquete" "$paquete.sha256")
+          done
+          export LC_ALL=C
+          diff -u <(printf '%s\n' "${esperados[@]}" | sort) <(ls -A1 | sort)
+          for paquete in "${paquetes[@]}"; do
+            read -r hash nombre < "$paquete.sha256"
+            if [[ ! "$hash" =~ ^[0-9a-f]{64}$ || "${nombre%$'\r'}" != "$paquete" ]]; then
+              echo "::error::Huella inválida para $paquete"
+              exit 1
+            fi
+            printf '%s  %s\n' "$hash" "$paquete"
+          done > SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
+          for paquete in "${paquetes[@]}"; do
+            rm -- "$paquete.sha256"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: jonesy-distribucion
+          path: dist/
           if-no-files-found: error
 
   publicar:
     name: publicar el release
     if: github.ref_type == 'tag'
-    needs: [version, binarios]
+    needs: [version, verificar]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
+          name: jonesy-distribucion
           path: dist
-          pattern: jonesy-*
-          merge-multiple: true
-      - name: SHA256SUMS
-        run: |
-          cd dist
-          sha256sum jonesy-* > SHA256SUMS
-          cat SHA256SUMS
+      - run: cd dist && sha256sum --strict --check SHA256SUMS
       - uses: softprops/action-gh-release@v3
         with:
           name: jonesy ${{ needs.version.outputs.version }}
