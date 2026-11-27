@@ -482,7 +482,9 @@ enum Tarea {
         archivo: PathBuf,
         modo: jonesy_core::integraciones::Modo,
     },
-    Verificar,
+    Verificar {
+        comando: String,
+    },
     Explicar {
         codigo: String,
         enlace: Option<String>,
@@ -1026,13 +1028,15 @@ impl App {
         ));
         let dir_estado = proyecto.dir_estado();
         let examen = op.examen.then(|| {
-            let estado = EstadoExamen::cargar(&dir_estado).unwrap_or_else(|| EstadoExamen {
-                inicio_unix: jonesy_core::ahora_unix(),
-                duracion_min: proyecto.config.examen.duracion_min,
-                ..Default::default()
+            let estado = EstadoExamen::cargar(&dir_estado).unwrap_or_else(|| {
+                let estado = EstadoExamen {
+                    inicio_unix: jonesy_core::ahora_unix(),
+                    duracion_min: proyecto.config.examen.duracion_min,
+                    ..Default::default()
+                };
+                let _ = estado.guardar(&dir_estado);
+                estado
             });
-            let _ = std::fs::create_dir_all(&dir_estado);
-            let _ = estado.guardar(&dir_estado);
             EstadoExamenUi {
                 estado,
                 avisos_dados: BTreeSet::new(),
@@ -1042,8 +1046,7 @@ impl App {
         });
         let entregado = examen.as_ref().is_some_and(|e| e.estado.entregado);
         let telemetria = if (op.examen || op.telemetria) && !entregado {
-            let _ = std::fs::create_dir_all(&dir_estado);
-            Telemetria::abrir(dir_estado.join("telemetry.log")).ok()
+            Telemetria::abrir_reintentable(dir_estado.join("telemetry.log")).ok()
         } else {
             None
         };
@@ -2552,7 +2555,7 @@ impl App {
                 Tarea::Compilar { .. } => Some("compilando".into()),
                 Tarea::Integracion { nombre, .. } => Some(nombre.clone()),
                 Tarea::AccionHerramienta { integracion, .. } => Some(integracion.clone()),
-                Tarea::Verificar => Some("verificando".into()),
+                Tarea::Verificar { .. } => Some("verificando".into()),
                 Tarea::Explicar { .. } => Some("explicando".into()),
                 Tarea::MemTrace { .. } => Some("mem-trace".into()),
                 Tarea::Objetivo { .. } => Some("make".into()),
@@ -3800,7 +3803,7 @@ impl App {
             Salida::Linea { id, texto, error } => {
                 if matches!(
                     self.procesos.get(&id),
-                    Some(Tarea::Compilar { .. } | Tarea::Verificar | Tarea::Objetivo { .. })
+                    Some(Tarea::Compilar { .. } | Tarea::Verificar { .. } | Tarea::Objetivo { .. })
                 ) {
                     self.salida.push((texto, error));
                 }
@@ -3942,12 +3945,7 @@ impl App {
                 archivo,
                 modo,
             } => self.fin_accion_herramienta(integracion, titulo, archivo, modo, codigo, salida),
-            Tarea::Verificar => {
-                let comando = self
-                    .salida
-                    .first()
-                    .map(|l| l.0.trim_start_matches("$ ").to_string())
-                    .unwrap_or_default();
+            Tarea::Verificar { comando } => {
                 self.salida.push((
                     format!("[verificación terminada: código {}]", codigo.unwrap_or(-1)),
                     codigo != Some(0),

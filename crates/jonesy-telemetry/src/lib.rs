@@ -169,7 +169,7 @@ impl Cadena {
 
 enum Mensaje {
     Evento(TelemetryEvent, u64),
-    Sincronizar(Sender<io::Result<()>>),
+    Sincronizar(Sender<io::Result<String>>),
     Cerrar,
 }
 
@@ -217,8 +217,8 @@ impl Telemetria {
         let _ = self.tx.send(Mensaje::Evento(evento, ahora_micros()));
     }
 
-    /// Persiste los eventos encolados hasta esta barrera o devuelve el error de E/S.
-    pub fn sincronizar(&self) -> io::Result<()> {
+    /// Persiste los eventos hasta esta barrera y devuelve el último hash de la cadena.
+    pub fn sincronizar(&self) -> io::Result<String> {
         let (tx, rx) = mpsc::channel();
         self.tx
             .send(Mensaje::Sincronizar(tx))
@@ -286,9 +286,12 @@ fn bucle_escritura(
     let mut eventos = Vec::new();
     let mut bytes = Vec::new();
     let mut sucio = false;
-    let mut vaciar = |eventos: &mut Vec<_>, sincronizar: bool| -> io::Result<()> {
+    let mut vaciar = |archivo: &mut Option<(File, Cadena)>,
+                      eventos: &mut Vec<_>,
+                      sincronizar: bool|
+     -> io::Result<()> {
         if archivo.is_none() {
-            archivo = Some(abrir_archivo(&ruta)?);
+            *archivo = Some(abrir_archivo(&ruta)?);
         }
         let (archivo, cadena) = archivo.as_mut().unwrap();
         for (evento, ts) in eventos.drain(..) {
@@ -316,20 +319,22 @@ fn bucle_escritura(
                 eventos.push((evento, ts));
                 lote += 1;
                 if sincronizar || lote >= LOTE {
-                    let _ = vaciar(&mut eventos, sincronizar);
+                    let _ = vaciar(&mut archivo, &mut eventos, sincronizar);
                     lote = 0;
                 }
             }
             Ok(Mensaje::Sincronizar(ack)) => {
-                let _ = ack.send(vaciar(&mut eventos, true));
+                let resultado = vaciar(&mut archivo, &mut eventos, true)
+                    .map(|()| archivo.as_ref().unwrap().1.ultimo_hash.clone());
+                let _ = ack.send(resultado);
                 lote = 0;
             }
             Err(RecvTimeoutError::Timeout) => {
-                let _ = vaciar(&mut eventos, false);
+                let _ = vaciar(&mut archivo, &mut eventos, false);
                 lote = 0;
             }
             Ok(Mensaje::Cerrar) | Err(RecvTimeoutError::Disconnected) => {
-                return vaciar(&mut eventos, true);
+                return vaciar(&mut archivo, &mut eventos, true);
             }
         }
     }

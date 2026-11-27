@@ -45,6 +45,7 @@ pub mod sesion;
 pub mod simbolos;
 pub mod sintaxis;
 pub mod valgrind;
+pub mod verificar_entrega;
 
 pub use buffer::{Buffer, Delta, Lenguaje};
 pub use diagnostico::{Diagnostico, Origen, Severidad};

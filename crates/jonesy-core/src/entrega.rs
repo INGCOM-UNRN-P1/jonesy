@@ -7,12 +7,18 @@
 //! - `entrega.json`: usuario, momento, resultado de la verificación, último hash de la
 //!   cadena de telemetría y el SHA-256 de cada archivo.
 
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+
+use anyhow::{ensure, Context};
 
 use serde::{Deserialize, Serialize};
 
 use crate::proyecto::Proyecto;
+use crate::sesion::EstadoExamen;
 use crate::sha256_hex;
+use crate::verificar_entrega::verificar_con_sha;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ArchivoEntregado {
@@ -97,52 +103,52 @@ pub fn archivos_de_entrega(p: &Proyecto) -> Vec<String> {
     rels
 }
 
-/// Arma el paquete en `.jonesy/entrega/`. `telemetria` es la bitácora ya sellada.
-pub fn empaquetar(
+/// Registra una entrega sólo después de publicar y verificar el TAR y su hash.
+/// El estado de examen es el último archivo que se actualiza y confirma el intento.
+pub fn registrar(
     p: &Proyecto,
-    telemetria: Option<(&Path, Option<String>, usize)>,
+    estado: &EstadoExamen,
+    bitacora: &[u8],
     verificacion: Option<Verificacion>,
     ahora_unix: u64,
-) -> std::io::Result<Paquete> {
-    let dir = p.dir_estado().join("entrega");
-    std::fs::create_dir_all(&dir)?;
-    let usuario = crate::usuario();
-    let mut archivos = vec![];
-    for rel in archivos_de_entrega(p) {
-        let datos = std::fs::read(p.raiz.join(&rel))?;
-        archivos.push(ArchivoEntregado {
-            ruta: rel,
-            bytes: datos.len() as u64,
-            sha256: sha256_hex(&datos),
-        });
+) -> anyhow::Result<(Paquete, EstadoExamen)> {
+    let dir_estado = p.dir_estado();
+    fs::create_dir_all(&dir_estado).context("crear la carpeta de estado del examen")?;
+    let _bloqueo = bloquear(&dir_estado).context("reservar la entrega del examen")?;
+    ensure!(
+        !estado.entregado && !EstadoExamen::cargar(&dir_estado).is_some_and(|e| e.entregado),
+        "el examen ya está entregado"
+    );
+    let sello = jonesy_telemetry::verificar_lector(bitacora).context("leer la bitácora")?;
+    if let Some((linea, error)) = sello.error {
+        anyhow::bail!("la bitácora está dañada en la línea {linea}: {error}");
     }
-    let (ultimo_hash, registros) = telemetria
-        .as_ref()
-        .map(|(_, h, n)| (h.clone(), *n))
-        .unwrap_or((None, 0));
-    let manifiesto = Manifiesto {
+    ensure!(
+        sello.cerrada && sello.sesiones > 0,
+        "la bitácora no tiene una sesión sellada"
+    );
+
+    let dir = dir_estado.join("entrega");
+    fs::create_dir_all(&dir).context("crear la carpeta de entrega")?;
+    limpiar_intento(&dir).context("recuperar el intento anterior")?;
+    let usuario = crate::usuario();
+    let mut manifiesto = Manifiesto {
         usuario: usuario.clone(),
         momento_unix: ahora_unix,
         version_jonesy: env!("CARGO_PKG_VERSION").into(),
         verificacion,
-        telemetria_ultimo_hash: ultimo_hash,
-        telemetria_registros: registros,
-        archivos,
+        telemetria_ultimo_hash: Some(sello.ultimo_hash),
+        telemetria_registros: sello.registros as usize,
+        archivos: Vec::new(),
     };
-    let nombre: String = usuario
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    let ruta = dir.join(format!("entrega-{nombre}-{ahora_unix}.tar"));
-    let tmp = dir.join(format!(".entrega-{ahora_unix}.tar.tmp"));
+    let temporales = tempfile::Builder::new()
+        .prefix(".intento-")
+        .tempdir_in(&dir)?;
+    let mut archivo = tempfile::NamedTempFile::new_in(temporales.path())?;
     {
-        let f = std::fs::File::create(&tmp)?;
-        let mut tar = tar::Builder::new(f);
+        let mut tar = tar::Builder::new(archivo.as_file_mut());
         tar.mode(tar::HeaderMode::Deterministic);
-        let agregar = |tar: &mut tar::Builder<std::fs::File>,
-                       nombre: &str,
-                       datos: &[u8]|
-         -> std::io::Result<()> {
+        let mut agregar = |nombre: &str, datos: &[u8]| {
             let mut h = tar::Header::new_gnu();
             h.set_size(datos.len() as u64);
             h.set_mode(0o644);
@@ -150,36 +156,181 @@ pub fn empaquetar(
             h.set_cksum();
             tar.append_data(&mut h, nombre, datos)
         };
-        for a in &manifiesto.archivos {
-            agregar(
-                &mut tar,
-                &format!("entrega/{}", a.ruta),
-                &std::fs::read(p.raiz.join(&a.ruta))?,
-            )?;
+        for rel in archivos_de_entrega(p) {
+            let datos = fs::read(p.raiz.join(&rel)).with_context(|| format!("leer {rel}"))?;
+            agregar(&format!("entrega/{rel}"), &datos)?;
+            manifiesto.archivos.push(ArchivoEntregado {
+                ruta: rel,
+                bytes: datos.len() as u64,
+                sha256: sha256_hex(&datos),
+            });
         }
-        if let Some((log, _, _)) = &telemetria {
-            if let Ok(datos) = std::fs::read(log) {
-                agregar(&mut tar, "telemetry.log", &datos)?;
-            }
-        }
-        let json = serde_json::to_vec_pretty(&manifiesto).map_err(std::io::Error::other)?;
-        agregar(&mut tar, "entrega.json", &json)?;
-        tar.into_inner()?.sync_all()?;
+        agregar("telemetry.log", bitacora)?;
+        agregar("entrega.json", &serde_json::to_vec_pretty(&manifiesto)?)?;
+        tar.finish().context("cerrar el TAR")?;
     }
-    std::fs::rename(&tmp, &ruta)?;
-    let sha256 = sha256_hex(&std::fs::read(&ruta)?);
-    std::fs::write(
-        ruta.with_extension("tar.sha256"),
-        format!(
-            "{sha256}  {}\n",
-            ruta.file_name().unwrap().to_string_lossy()
-        ),
+    archivo.as_file().sync_all().context("sincronizar el TAR")?;
+    archivo.rewind()?;
+    let mut bytes = Vec::new();
+    archivo.read_to_end(&mut bytes)?;
+    let sha256 = sha256_hex(&bytes);
+    drop(bytes);
+
+    let usuario: String = usuario
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let nombre = format!("entrega-{usuario}-{ahora_unix}.tar");
+    let mut ruta = dir.join(&nombre);
+    if ruta.exists() || ruta.with_extension("tar.sha256").exists() {
+        // Puede haber restos de un intento que se interrumpió antes de confirmar el estado.
+        let id = temporales.path().file_name().unwrap().to_string_lossy();
+        ruta = dir.join(format!("entrega-{usuario}-{ahora_unix}-{id}.tar"));
+    }
+    let ruta_sha = ruta.with_extension("tar.sha256");
+    let mut sello_archivo = tempfile::NamedTempFile::new_in(temporales.path())?;
+    writeln!(
+        sello_archivo,
+        "{sha256}  {}",
+        ruta.file_name().unwrap().to_string_lossy()
     )?;
-    Ok(Paquete {
-        ruta,
-        sha256,
-        manifiesto,
-    })
+    sello_archivo
+        .as_file()
+        .sync_all()
+        .context("sincronizar el SHA-256")?;
+
+    let intento = Intento {
+        nombre: ruta.file_name().unwrap().to_string_lossy().into_owned(),
+        sha256: sha256.clone(),
+    };
+    crate::buffer::guardar_atomico(&dir.join(INTENTO), &serde_json::to_vec(&intento)?)
+        .context("registrar el intento de entrega")?;
+    let resultado = (|| -> anyhow::Result<EstadoExamen> {
+        #[cfg(unix)]
+        File::open(&dir)?
+            .sync_all()
+            .context("sincronizar el intento de entrega")?;
+        sello_archivo
+            .persist_noclobber(&ruta_sha)
+            .map_err(|e| e.error)
+            .context("publicar el SHA-256")?;
+        archivo
+            .persist_noclobber(&ruta)
+            .map_err(|e| e.error)
+            .context("publicar el TAR")?;
+        let informe = verificar_con_sha(&ruta, true).context("verificar el paquete")?;
+        ensure!(
+            informe.ok,
+            "el paquete no pasó la verificación: {}",
+            informe
+                .chequeos
+                .iter()
+                .filter(|c| !c.ok)
+                .map(|c| format!("{} ({})", c.nombre, c.detalle))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        ensure!(informe.sha256 == sha256, "el hash del TAR publicado cambió");
+        #[cfg(unix)]
+        File::open(&dir)?
+            .sync_all()
+            .context("sincronizar la carpeta de entrega")?;
+
+        let mut confirmado = estado.clone();
+        confirmado.entregado = true;
+        confirmado.paquete = Some(p.relativa(&ruta));
+        confirmado.sha256 = Some(sha256.clone());
+        confirmado
+            .guardar(&dir_estado)
+            .context("guardar el estado del examen")?;
+        Ok(confirmado)
+    })();
+    let confirmado = match resultado {
+        Ok(confirmado) => {
+            // A partir de este punto el estado persistido tiene prioridad sobre el intento.
+            let _ = fs::remove_file(dir.join(INTENTO));
+            confirmado
+        }
+        Err(e) => match limpiar_intento(&dir) {
+            Ok(()) => return Err(e),
+            Err(limpieza) => {
+                anyhow::bail!("{e:#}; quedó pendiente limpiar el intento: {limpieza:#}")
+            }
+        },
+    };
+    Ok((
+        Paquete {
+            ruta,
+            sha256,
+            manifiesto,
+        },
+        confirmado,
+    ))
+}
+
+fn bloquear(dir: &Path) -> std::io::Result<File> {
+    let mut opciones = OpenOptions::new();
+    opciones.write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opciones.share_mode(0);
+    }
+    let archivo = opciones.open(dir.join("entrega.lock"))?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: el descriptor pertenece a un File abierto durante toda la entrega.
+        if unsafe { libc::flock(archivo.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(archivo)
+}
+
+const INTENTO: &str = ".intento.json";
+
+#[derive(Serialize, Deserialize)]
+struct Intento {
+    nombre: String,
+    sha256: String,
+}
+
+/// Deshace sólo publicaciones que coinciden con el intento sin confirmar.
+fn limpiar_intento(dir: &Path) -> anyhow::Result<()> {
+    let registro = dir.join(INTENTO);
+    let datos = match fs::read(&registro) {
+        Ok(datos) => datos,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let intento: Intento = serde_json::from_slice(&datos)?;
+    let nombre = Path::new(&intento.nombre);
+    ensure!(
+        nombre.file_name() == Some(nombre.as_os_str())
+            && intento.nombre.starts_with("entrega-")
+            && intento.nombre.ends_with(".tar"),
+        "el intento anterior tiene un nombre inválido"
+    );
+    let ruta = dir.join(nombre);
+    if coincide_archivo(&ruta, |datos| sha256_hex(datos) == intento.sha256)? {
+        fs::remove_file(&ruta)?;
+    }
+    let ruta_sha = ruta.with_extension("tar.sha256");
+    let sello = format!("{}  {}\n", intento.sha256, intento.nombre);
+    if coincide_archivo(&ruta_sha, |datos| datos == sello.as_bytes())? {
+        fs::remove_file(ruta_sha)?;
+    }
+    fs::remove_file(registro)?;
+    Ok(())
+}
+
+fn coincide_archivo(ruta: &Path, coincide: impl FnOnce(&[u8]) -> bool) -> std::io::Result<bool> {
+    match fs::read(ruta) {
+        Ok(datos) => Ok(coincide(&datos)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound || ruta.is_dir() => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Recorta una salida larga a sus últimas `n` líneas.
@@ -210,7 +361,15 @@ mod tests {
         std::fs::write(dir.path().join("notas.txt"), "no va").unwrap();
         std::fs::create_dir(dir.path().join(".jonesy")).unwrap();
         let log = dir.path().join(".jonesy/telemetry.log");
-        std::fs::write(&log, "{}\n").unwrap();
+        let t = jonesy_telemetry::Telemetria::abrir(&log).unwrap();
+        t.registrar(jonesy_telemetry::TelemetryEvent::SessionStart {
+            user: "ana".into(),
+            exam_mode: true,
+        });
+        t.registrar(jonesy_telemetry::TelemetryEvent::SessionEnd {
+            reason: "entrega".into(),
+        });
+        t.cerrar().unwrap();
         let p = Proyecto::abrir(dir.path());
         assert_eq!(
             archivos_de_entrega(&p),
@@ -221,14 +380,37 @@ mod tests {
             codigo: Some(0),
             salida: "ok".into(),
         };
-        let paq = empaquetar(
+        // Simula un corte después de publicar el SHA-256 y antes de publicar el TAR.
+        let entregas = p.dir_estado().join("entrega");
+        fs::create_dir(&entregas).unwrap();
+        let intento = Intento {
+            nombre: "entrega-incompleta-1700000000.tar".into(),
+            sha256: sha256_hex(b"paquete incompleto"),
+        };
+        fs::write(
+            entregas.join(INTENTO),
+            serde_json::to_vec(&intento).unwrap(),
+        )
+        .unwrap();
+        let anterior = entregas.join(&intento.nombre).with_extension("tar.sha256");
+        fs::write(
+            &anterior,
+            format!("{}  {}\n", intento.sha256, intento.nombre),
+        )
+        .unwrap();
+
+        let (paq, estado) = registrar(
             &p,
-            Some((&log, Some("ab".into()), 1)),
+            &EstadoExamen::default(),
+            &fs::read(log).unwrap(),
             Some(v),
             1_700_000_000,
         )
         .unwrap();
         assert!(paq.ruta.is_file());
+        assert!(!anterior.exists());
+        assert!(!entregas.join(INTENTO).exists());
+        assert_eq!(EstadoExamen::cargar(&p.dir_estado()), Some(estado));
         assert_eq!(paq.sha256, sha256_hex(&std::fs::read(&paq.ruta).unwrap()));
         let mut nombres: Vec<String> = tar::Archive::new(std::fs::File::open(&paq.ruta).unwrap())
             .entries()

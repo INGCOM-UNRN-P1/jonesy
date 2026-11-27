@@ -12,7 +12,16 @@ bitácora con `SessionEnd` y arma `.jonesy/entrega/entrega-<usuario>-<ts>.tar`:
 | `telemetry.log` | la bitácora JSON Lines con SHA-256 encadenado (§9.1 de la especificación) |
 | `entrega.json` | usuario, momento, versión de jonesy, resultado de la verificación, SHA-256 de cada archivo, último hash y cantidad de registros de la bitácora |
 
-Junto al paquete queda `<paquete>.tar.sha256`, y el SHA-256 se le muestra al alumno.
+Junto al paquete queda `<paquete>.tar.sha256`. jonesy comprueba ambos con el mismo
+verificador que usa la CLI y registra la confirmación en `.jonesy/examen.json`.
+Recién entonces muestra el SHA-256 y deja el editor en solo lectura. Si el comando de
+verificación de la cátedra devuelve un error, su resultado queda en el manifiesto.
+
+Si falla el guardado, el sellado o la publicación, el editor sigue disponible para
+corregir el problema y reintentar con F12. La bitácora continúa después de un intento
+fallido. Si el proceso se interrumpe durante la publicación, el siguiente intento
+retira los archivos parciales que coinciden con el registro de ese intento. El estado
+guardado del examen determina si la entrega está confirmada al reabrir el proyecto.
 
 Antes de confirmar, la ventana de la entrega lista los archivos que van en el paquete
 (avisa si un `.c` abierto queda afuera) y cómo terminaron la última compilación y las

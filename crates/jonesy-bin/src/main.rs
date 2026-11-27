@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 mod bench;
-mod verificar;
 
 const AYUDA: &str = "\
 jonesy — IDE de terminal para Programación I
@@ -236,7 +235,7 @@ fn correr(args: &[String]) -> anyhow::Result<ExitCode> {
             };
             // Un paquete de entrega: hash, archivos, bitácora y sello.
             if log.ends_with(".tar") {
-                let informe = verificar::verificar_paquete(Path::new(log))?;
+                let informe = jonesy_core::verificar_entrega::verificar_paquete(Path::new(log))?;
                 if tiene("--json") {
                     println!("{}", serde_json::to_string_pretty(&informe)?);
                 } else {

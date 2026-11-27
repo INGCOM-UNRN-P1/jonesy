@@ -9,7 +9,7 @@
 use std::io::Read;
 use std::path::Path;
 
-use jonesy_core::entrega::Manifiesto;
+use crate::entrega::Manifiesto;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -42,8 +42,12 @@ fn chequeo(v: &mut Vec<Chequeo>, nombre: &str, ok: bool, detalle: impl Into<Stri
 }
 
 pub fn verificar_paquete(ruta: &Path) -> anyhow::Result<Informe> {
+    verificar_con_sha(ruta, false)
+}
+
+pub(crate) fn verificar_con_sha(ruta: &Path, exigir_sha: bool) -> anyhow::Result<Informe> {
     let datos = std::fs::read(ruta)?;
-    let sha = jonesy_core::sha256_hex(&datos);
+    let sha = crate::sha256_hex(&datos);
     let mut c = vec![];
     // 1. Hash del paquete.
     let archivo_sha = ruta.with_extension("tar.sha256");
@@ -57,11 +61,17 @@ pub fn verificar_paquete(ruta: &Path) -> anyhow::Result<Informe> {
                 format!("{sha} (esperado {esperado})"),
             );
         }
-        Err(_) => chequeo(
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => chequeo(
             &mut c,
             "sha256 del paquete",
-            true,
+            !exigir_sha,
             format!("{sha} (sin {} para comparar)", archivo_sha.display()),
+        ),
+        Err(e) => chequeo(
+            &mut c,
+            "sha256 del paquete",
+            false,
+            format!("no se pudo leer {}: {e}", archivo_sha.display()),
         ),
     }
     // 2. Contenido.
@@ -79,7 +89,7 @@ pub fn verificar_paquete(ruta: &Path) -> anyhow::Result<Informe> {
         } else if nombre == "telemetry.log" {
             bitacora = Some(contenido);
         } else if let Some(rel) = nombre.strip_prefix("entrega/") {
-            fuentes.push((rel.to_string(), jonesy_core::sha256_hex(&contenido)));
+            fuentes.push((rel.to_string(), crate::sha256_hex(&contenido)));
         }
     }
     let Some(m) = manifiesto else {
@@ -124,9 +134,7 @@ pub fn verificar_paquete(ruta: &Path) -> anyhow::Result<Informe> {
             "el paquete no trae telemetry.log",
         ),
         Some(b) => {
-            let tmp = tempfile::NamedTempFile::new()?;
-            std::fs::write(tmp.path(), &b)?;
-            let v = jonesy_telemetry::verificar(tmp.path())?;
+            let v = jonesy_telemetry::verificar_lector(b.as_slice())?;
             pegados = v.pegados;
             caracteres = v.caracteres_pegados;
             let detalle = match &v.error {
@@ -208,11 +216,11 @@ mod tests {
             reason: "entrega".into(),
         });
         t.cerrar().unwrap();
-        let v = jonesy_telemetry::verificar(&log).unwrap();
-        let p = jonesy_core::Proyecto::abrir(d.path());
-        let paq = jonesy_core::entrega::empaquetar(
+        let p = crate::Proyecto::abrir(d.path());
+        let (paq, _) = crate::entrega::registrar(
             &p,
-            Some((&log, Some(v.ultimo_hash), v.registros as usize)),
+            &crate::sesion::EstadoExamen::default(),
+            &std::fs::read(log).unwrap(),
             None,
             1_700_000_000,
         )

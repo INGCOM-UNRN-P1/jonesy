@@ -1,5 +1,7 @@
 //! Entrega y modo examen: vista previa, entregar y estado (N-JONESY-02).
 
+use anyhow::{ensure, Context};
+
 use super::*;
 
 impl App {
@@ -140,7 +142,12 @@ impl App {
                 self.panel_inferior = true;
                 self.pestana = Pestana::Salida;
                 self.avisar("Verificando la entrega…", Nivel::Info);
-                self.lanzar(&cmd, Tarea::Verificar);
+                self.lanzar(
+                    &cmd,
+                    Tarea::Verificar {
+                        comando: cmd.clone(),
+                    },
+                );
             }
             None => self.finalizar_entrega(None),
         }
@@ -153,35 +160,54 @@ impl App {
                 exit_code: v.codigo,
             });
         }
-        self.tel(TelemetryEvent::SessionEnd {
-            reason: "entrega".into(),
-        });
-        let log = self.proyecto.dir_estado().join("telemetry.log");
-        if let Some(t) = self.telemetria.take() {
-            let _ = t.cerrar();
-        }
-        let sello = jonesy_telemetry::verificar(&log).ok();
-        let telemetria = sello.as_ref().map(|v| {
-            (
-                log.as_path(),
-                Some(v.ultimo_hash.clone()),
-                v.registros as usize,
+        let Some(examen) = &self.examen else { return };
+        let mut sello_enviado = false;
+        let resultado = (|| {
+            ensure!(
+                !self
+                    .buffers
+                    .iter()
+                    .any(|b| b.buf.modificado() && !b.buf.solo_lectura),
+                "hay cambios sin guardar desde la verificación; volvé a entregar con F12"
+            );
+            let t = self
+                .telemetria
+                .as_ref()
+                .context("la bitácora de esta sesión no está disponible")?;
+            t.sincronizar().context("sincronizar la bitácora")?;
+            t.registrar(TelemetryEvent::SessionEnd {
+                reason: "entrega".into(),
+            });
+            sello_enviado = true;
+            let ultimo_hash = t.sincronizar().context("sellar la bitácora")?;
+            let bitacora = std::fs::read(t.ruta()).context("leer la bitácora sellada")?;
+            let ultima_linea = bitacora
+                .strip_suffix(b"\n")
+                .unwrap_or(&bitacora)
+                .rsplit(|&byte| byte == b'\n')
+                .next()
+                .unwrap_or_default();
+            ensure!(
+                jonesy_telemetry::sha256_hex(ultima_linea) == ultimo_hash,
+                "la bitácora en disco no coincide con el sello de esta sesión"
+            );
+            entrega::registrar(
+                &self.proyecto,
+                &examen.estado,
+                &bitacora,
+                verificacion.clone(),
+                jonesy_core::ahora_unix(),
             )
-        });
-        match entrega::empaquetar(
-            &self.proyecto,
-            telemetria,
-            verificacion.clone(),
-            jonesy_core::ahora_unix(),
-        ) {
-            Ok(p) => {
+        })();
+        let examen = self.examen.as_mut().unwrap();
+        examen.entregando = false;
+        match resultado {
+            Ok((p, confirmado)) => {
                 let rel = self.proyecto.relativa(&p.ruta);
-                if let Some(e) = &mut self.examen {
-                    e.entregando = false;
-                    e.estado.entregado = true;
-                    e.estado.paquete = Some(rel.clone());
-                    e.estado.sha256 = Some(p.sha256.clone());
-                    let _ = e.estado.guardar(&self.proyecto.dir_estado());
+                examen.estado = confirmado;
+                // La barrera de sellado ya sincronizó todos los eventos.
+                if let Some(t) = self.telemetria.take() {
+                    let _ = t.cerrar();
                 }
                 for b in &mut self.buffers {
                     b.buf.solo_lectura = true;
@@ -195,11 +221,10 @@ impl App {
                     None => "sin verificación configurada".to_string(),
                 };
                 let texto = format!(
-                    "# Entrega registrada\n\n- **Resultado:** {resultado}\n- **Paquete:** `{rel}`\n- **SHA-256:** `{}`\n- **Archivos:** {}\n- **Bitácora:** {} registros, cadena {}\n\nGuardá el SHA-256: identifica tu entrega.\n",
+                    "# Entrega registrada\n\n- **Resultado:** {resultado}\n- **Paquete:** `{rel}`\n- **SHA-256:** `{}`\n- **Archivos:** {}\n- **Bitácora:** {} registros, cadena íntegra\n\nGuardá el SHA-256: identifica tu entrega.\n",
                     p.sha256,
                     p.manifiesto.archivos.len(),
                     p.manifiesto.telemetria_registros,
-                    if sello.as_ref().is_some_and(|s| s.integra()) { "íntegra" } else { "no verificada" },
                 );
                 let ancho = self.tam.0.saturating_sub(10).min(90);
                 self.modal = Some(Modal::Visor {
@@ -209,10 +234,16 @@ impl App {
                 });
             }
             Err(e) => {
-                if let Some(ex) = &mut self.examen {
-                    ex.entregando = false;
+                if sello_enviado {
+                    self.tel(TelemetryEvent::SessionStart {
+                        user: jonesy_core::usuario(),
+                        exam_mode: true,
+                    });
                 }
-                self.avisar(format!("No se pudo armar el paquete: {e}"), Nivel::Error);
+                self.avisar(
+                    format!("No se pudo registrar la entrega: {e:#}"),
+                    Nivel::Error,
+                );
             }
         }
     }

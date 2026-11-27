@@ -3163,6 +3163,80 @@ fn entrega_espera_a_que_se_puedan_guardar_los_cambios() {
 }
 
 #[test]
+#[cfg(unix)]
+fn entrega_reintenta_fallas_de_bitacora_paquete_y_estado() {
+    use jonesy_core::{sesion::EstadoExamen, verificar_entrega::verificar_paquete};
+
+    let dir = proyecto(&[
+        ("main.c", MAIN),
+        (
+            ".jonesy.toml",
+            "[examen]\nverificar = 'true'\n[ripley]\nactivo = false\n",
+        ),
+    ]);
+    let estado = dir.path().join(".jonesy");
+    let log = estado.join("telemetry.log");
+    let salida = estado.join("entrega");
+    let examen = EstadoExamen::ruta(&estado);
+    std::fs::create_dir_all(&log).unwrap();
+    let (mut a, rx) = app(dir.path(), true);
+
+    fn intentar(a: &mut App, rx: &Receiver<Aviso>, error: &str) {
+        tecla(a, KeyCode::F(12), KeyModifiers::NONE);
+        assert!(matches!(a.modal, Some(Modal::Confirmar { .. })));
+        tecla(a, KeyCode::Char('s'), KeyModifiers::NONE);
+        esperar(a, rx, |a| !a.examen.as_ref().unwrap().entregando);
+        assert!(!a.examen_entregado());
+        assert!(!a.buf().buf.solo_lectura);
+        assert!(a.modal.is_none());
+        assert!(
+            a.mensaje.as_ref().unwrap().0.contains(error),
+            "{:?}",
+            a.mensaje
+        );
+    }
+
+    a.evento(Event::Paste("// antes de abrir la bitácora\n".into()));
+    intentar(&mut a, &rx, "sincronizar la bitácora");
+    assert!(!salida.exists());
+    std::fs::remove_dir(&log).unwrap();
+
+    std::fs::write(&salida, "impide crear la carpeta").unwrap();
+    a.evento(Event::Paste("// antes de armar el paquete\n".into()));
+    intentar(&mut a, &rx, "crear la carpeta de entrega");
+    std::fs::remove_file(&salida).unwrap();
+
+    let anterior = EstadoExamen::cargar(&estado).unwrap();
+    std::fs::remove_file(&examen).unwrap();
+    std::fs::create_dir(&examen).unwrap();
+    a.evento(Event::Paste("// antes de persistir el examen\n".into()));
+    intentar(&mut a, &rx, "guardar el estado del examen");
+    assert_eq!(std::fs::read_dir(&salida).unwrap().count(), 0);
+    std::fs::remove_dir(&examen).unwrap();
+    anterior.guardar(&estado).unwrap();
+
+    a.evento(Event::Paste("// reintento correcto\n".into()));
+    tecla(&mut a, KeyCode::F(12), KeyModifiers::NONE);
+    tecla(&mut a, KeyCode::Char('s'), KeyModifiers::NONE);
+    esperar(&mut a, &rx, |a| a.examen_entregado());
+    let entrega = EstadoExamen::cargar(&estado).unwrap();
+    let paquete = dir.path().join(entrega.paquete.as_ref().unwrap());
+    let verificado = verificar_paquete(&paquete).unwrap();
+    assert!(verificado.ok, "{:?}", verificado.chequeos);
+    assert_eq!(verificado.pegados, 4);
+    assert_eq!(entrega.sha256.as_deref(), Some(verificado.sha256.as_str()));
+    assert_eq!(std::fs::read_dir(&salida).unwrap().count(), 2);
+    let (reabierto, _rx) = app(dir.path(), true);
+    assert!(reabierto.examen_entregado());
+    assert!(reabierto.buf().buf.solo_lectura);
+    assert!(reabierto
+        .buf()
+        .buf
+        .contenido()
+        .contains("// reintento correcto"));
+}
+
+#[test]
 fn entrega_pide_ruta_para_el_buffer_sin_nombre_antes_de_confirmar() {
     let dir = proyecto(&[(".jonesy.toml", "[ripley]\nactivo = false\n")]);
     let (mut a, _rx) = app(dir.path(), true);
