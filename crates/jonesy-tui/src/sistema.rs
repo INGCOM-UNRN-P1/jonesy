@@ -84,27 +84,59 @@ pub fn hilo_entrada(tx: Sender<Aviso>) {
 /// SIGINT, SIGHUP y SIGTERM llegan como avisos (se guardan los buffers y se sella la
 /// telemetría antes de salir). Ctrl+C en modo crudo no genera SIGINT.
 #[cfg(unix)]
-pub fn hilo_senales(tx: Sender<Aviso>) {
+pub fn hilo_senales(tx: Sender<Aviso>) -> std::io::Result<()> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixStream;
+
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-    let Ok(mut senales) = signal_hook::iterator::Signals::new([SIGINT, SIGHUP, SIGTERM]) else {
-        return;
-    };
+
+    struct Registros(Vec<signal_hook::SigId>);
+
+    impl Drop for Registros {
+        fn drop(&mut self) {
+            for id in self.0.drain(..) {
+                signal_hook::low_level::unregister(id);
+            }
+        }
+    }
+
+    let (mut lector, escritor) = UnixStream::pair()?;
+    escritor.set_nonblocking(true)?;
+    let mut registros = Registros(Vec::new());
+    for senal in [SIGINT, SIGHUP, SIGTERM] {
+        let escritor = escritor.try_clone()?;
+        let byte = [senal as u8];
+        // SAFETY: el cierre conserva el descriptor y sólo llama a write(2), seguro
+        // en un manejador de señales. Si el socket está lleno, ya hay un aviso pendiente.
+        // Usamos write porque algunos entornos restringen send en sockets Unix.
+        let id = unsafe {
+            signal_hook::low_level::register(senal, move || {
+                libc::write(escritor.as_raw_fd(), byte.as_ptr().cast(), byte.len());
+            })
+        }?;
+        registros.0.push(id);
+    }
     std::thread::Builder::new()
         .name("senales".into())
         .spawn(move || {
-            for s in senales.forever() {
-                if tx.send(Aviso::Senal(s)).is_err() {
+            let _registros = registros;
+            let mut byte = [0];
+            while lector.read_exact(&mut byte).is_ok() {
+                if tx.send(Aviso::Senal(i32::from(byte[0]))).is_err() {
                     break;
                 }
             }
-        })
-        .ok();
+        })?;
+    Ok(())
 }
 
 /// En Windows cerrar la consola termina el proceso sin señales capturables; el
 /// autoguardado del examen cubre ese caso.
 #[cfg(not(unix))]
-pub fn hilo_senales(_tx: Sender<Aviso>) {}
+pub fn hilo_senales(_tx: Sender<Aviso>) -> std::io::Result<()> {
+    Ok(())
+}
 
 /// Nombre de una señal para la telemetría (SessionEnd).
 pub fn nombre_senal(s: i32) -> &'static str {

@@ -4394,6 +4394,12 @@ impl App {
 
     /// Restaura (o descarta) las copias de recuperación y las borra.
     pub fn recuperar(&mut self, restaurar: bool) {
+        let sesion = if restaurar {
+            Sesion::cargar(&self.proyecto.dir_estado())
+        } else {
+            None
+        };
+        let activo = self.activo;
         for (archivo, copia) in std::mem::take(&mut self.recuperables) {
             if restaurar {
                 if let (Ok(texto), Some(i)) = (
@@ -4401,12 +4407,28 @@ impl App {
                     self.abrir_archivo(&archivo, true),
                 ) {
                     self.activo = i;
-                    self.editar(|b| b.reemplazar_todo(&texto));
+                    let ruta = self.proyecto.relativa(&archivo);
+                    let guardado = sesion
+                        .as_ref()
+                        .and_then(|s| s.archivos.iter().find(|a| a.ruta == ruta));
+                    self.editar(|b| {
+                        let delta = b.reemplazar_todo(&texto);
+                        if let Some(a) = guardado {
+                            // Al abrir el archivo de disco, el cursor pudo quedar recortado
+                            // porque todavía faltaba restaurar el texto sin guardar.
+                            b.cursor = a.cursor.min(b.largo());
+                            b.desplazamiento = a.desplazamiento;
+                        }
+                        delta
+                    });
                 }
             }
             let _ = std::fs::remove_file(&copia);
         }
         if restaurar {
+            if sesion.is_some() {
+                self.cambiar_buffer(activo);
+            }
             self.avisar(
                 "Cambios recuperados: revisalos y guardá con Ctrl+S.",
                 Nivel::Ok,

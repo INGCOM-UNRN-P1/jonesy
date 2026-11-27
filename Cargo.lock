@@ -449,6 +449,7 @@ dependencies = [
  "jonesy-plugins",
  "jonesy-telemetry",
  "jonesy-terminal",
+ "libc",
  "pulldown-cmark",
  "ratatui",
  "serde",

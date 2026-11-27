@@ -34,9 +34,9 @@ pub fn ejecutar(op: Opciones) -> anyhow::Result<()> {
     }
     let mut app = App::nueva(op, tx.clone());
     sistema::instalar_gancho_panico();
+    sistema::hilo_senales(tx.clone())?;
     sistema::preparar()?;
-    sistema::hilo_entrada(tx.clone());
-    sistema::hilo_senales(tx);
+    sistema::hilo_entrada(tx);
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
     let resultado = ratatui::Terminal::new(backend)
         .map_err(anyhow::Error::from)

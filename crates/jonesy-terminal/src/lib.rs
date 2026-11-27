@@ -10,6 +10,7 @@
 
 #![warn(clippy::missing_safety_doc)]
 
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -96,6 +97,19 @@ impl Deck {
         cols: u16,
         notificar: impl Fn() + Send + Sync + 'static,
     ) -> std::io::Result<Deck> {
+        Self::iniciar_con_entorno(programa, args, dir, filas, cols, &[], notificar)
+    }
+
+    /// Lanza el proceso con variables adicionales, propias del hijo.
+    pub fn iniciar_con_entorno(
+        programa: Option<&str>,
+        args: &[String],
+        dir: &Path,
+        filas: u16,
+        cols: u16,
+        entorno: &[(&str, &OsStr)],
+        notificar: impl Fn() + Send + Sync + 'static,
+    ) -> std::io::Result<Deck> {
         let sistema = native_pty_system();
         let par = sistema
             .openpty(tamano(filas, cols))
@@ -108,6 +122,9 @@ impl Deck {
         cmd.cwd(dir);
         cmd.env("TERM", "xterm-256color");
         cmd.env("JONESY_DECK", "1");
+        for (nombre, valor) in entorno {
+            cmd.env(nombre, valor);
+        }
         let hijo = par
             .slave
             .spawn_command(cmd)
