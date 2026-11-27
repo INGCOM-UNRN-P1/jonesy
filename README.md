@@ -78,13 +78,21 @@ con jonesy, caso por caso, en [`docs/casos_de_uso.md`](docs/casos_de_uso.md).
 
 ## Instalación
 
-Sin compilar: cada [release](https://github.com/INGCOM-UNRN-P1/jonesy/releases)
-trae el binario para Linux (`linux-x86_64`, y `linux-x86_64-musl`, estático, para
-distribuciones viejas o servidores) y para Windows (`windows-x86_64.zip`), con
-`SHA256SUMS` para verificarlo:
+Descargá el paquete de tu plataforma y `SHA256SUMS` desde [Releases](https://github.com/INGCOM-UNRN-P1/jonesy/releases).
+
+| Plataforma | Paquete |
+| --- | --- |
+| Linux x86-64 con glibc | `jonesy-<versión>-linux-x86_64.tar.gz` |
+| Linux x86-64 estático | `jonesy-<versión>-linux-x86_64-musl.tar.gz` |
+| macOS Intel y Apple Silicon | `jonesy-<versión>-macos-universal.tar.gz` |
+| Windows x64 | `jonesy-<versión>-windows-x86_64.zip` |
+
+Por ejemplo, para instalar la versión 0.1.0 en Linux con glibc:
 
 ```bash
+grep '  jonesy-0.1.0-linux-x86_64.tar.gz$' SHA256SUMS | sha256sum --check
 tar -xzf jonesy-0.1.0-linux-x86_64.tar.gz
+mkdir -p ~/.local/bin
 install -m 755 jonesy-0.1.0-linux-x86_64/jonesy ~/.local/bin/
 ```
 
@@ -109,11 +117,12 @@ repite el mismo comando (con `--force` si la versión no cambió);
 `cargo uninstall jonesy-bin` lo quita. Sin `cargo install`, compilando a mano:
 
 ```bash
-cargo build --release
+cargo build --release --locked
 install -m 755 target/release/jonesy ~/.local/bin/
 ```
 
-Requiere Rust ≥ 1.85. En tiempo de ejecución usa lo que haya en el `PATH`:
+Para compilar desde este checkout, el mínimo verificado con `Cargo.lock` es Rust 1.88.
+En tiempo de ejecución usa lo que haya en el `PATH`:
 `gcc`/`make` para compilar, `gdb` para depurar, `git`, `ripley`, `bishop` (o `mem-trace`)
 (si faltan, esas funciones se desactivan solas) y `python3` sólo si el proyecto
 tiene plugins.
@@ -390,11 +399,11 @@ shell del deck domina la cifra; `SHELL=/bin/sh` aísla la del IDE.
 
 ## Plataformas
 
-Linux es la plataforma principal. macOS y Windows compilan y pasan las pruebas
-en la CI; en Windows los comandos usan `sh` si está en el `PATH` (UCRT64/MSYS2
-del entorno de la cátedra, Git Bash) o `cmd`, el deck abre bash o `%COMSPEC%`, y
-el programa depurado comparte la consola con GDB (no hay PTY separado). Ver
-[PENDIENTES.md](PENDIENTES.md) para lo que falta probar a mano.
+Linux es la plataforma principal. En Windows, los comandos usan `sh` si está en
+el `PATH` (UCRT64/MSYS2 del entorno de la cátedra o Git Bash) y `cmd` si falta.
+La terminal integrada abre bash o `%COMSPEC%`, y el programa depurado comparte
+la consola con GDB. La matriz registra las comprobaciones hechas en cada plataforma
+y los recorridos interactivos pendientes. [Instalación y validación por plataforma](docs/plataformas.md)
 
 ## Licencia
 
