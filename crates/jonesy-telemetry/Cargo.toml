@@ -3,6 +3,7 @@ name = "jonesy-telemetry"
 description = "Bitácora forense local de jonesy: JSON Lines append-only con SHA-256 encadenado y replay."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

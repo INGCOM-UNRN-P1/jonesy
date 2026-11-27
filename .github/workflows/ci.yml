@@ -120,8 +120,17 @@ jobs:
           if-no-files-found: ignore
 
   msrv:
-    name: MSRV (rust-version del workspace)
+    name: MSRV (${{ matrix.target }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - x86_64-unknown-linux-musl
+          - x86_64-pc-windows-msvc
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v7
       - name: Leer rust-version
@@ -130,7 +139,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
-      - run: cargo check --workspace --all-targets --locked
+          targets: ${{ matrix.target }}
+      - run: cargo check --workspace --all-targets --locked --target ${{ matrix.target }}
 
   documentacion:
     name: cargo doc

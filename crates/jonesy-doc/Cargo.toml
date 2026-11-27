@@ -3,6 +3,7 @@ name = "jonesy-doc"
 description = "quick-doc de jonesy: base offline de libc/POSIX/cátedra y lexer de contexto de llamada."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

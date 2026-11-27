@@ -3,6 +3,7 @@ name = "jonesy-bin"
 description = "Binario jonesy: IDE de terminal para la cátedra de Programación I."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [[bin]]

@@ -3,6 +3,7 @@ name = "jonesy-core"
 description = "Núcleo de jonesy: buffers sobre cuerda, proyecto, sesión, procesos y diagnósticos."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

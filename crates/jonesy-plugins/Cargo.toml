@@ -3,6 +3,7 @@ name = "jonesy-plugins"
 description = "Supervisor de plugins de jonesy: workers JSON-RPC por stdio con tiempo límite."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
