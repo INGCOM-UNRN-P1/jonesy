@@ -54,6 +54,71 @@ jobs:
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
 
+  casos:
+    name: casos de uso (${{ matrix.grupo }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - grupo: estudiante
+            casos: CU-02 CU-08 CU-14 CU-26 CU-29
+            herramientas: gcc make git
+          - grupo: gdb
+            casos: CU-17
+            herramientas: gcc make git gdb
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Instalar las herramientas de los guiones
+        env:
+          HERRAMIENTAS: ${{ matrix.herramientas }}
+        run: |
+          read -r -a herramientas <<< "$HERRAMIENTAS"
+          sudo apt-get update
+          sudo apt-get install -y "${herramientas[@]}"
+          python -m pip install pyte==0.8.2
+      - name: Comprobar que GDB puede detener un proceso real
+        if: matrix.grupo == 'gdb'
+        run: |
+          sonda=$(mktemp -d)
+          trap 'rm -rf "$sonda"' EXIT
+          printf 'int main(void) { return 0; }\n' | gcc -x c -g -o "$sonda/programa" -
+          if ! LC_ALL=C gdb -nx -batch -ex 'set debuginfod enabled off' -ex 'set disable-randomization off' \
+              -ex 'break main' -ex run --args "$sonda/programa" > "$sonda/gdb.txt" 2>&1 \
+              || ! grep -q '^Breakpoint 1, main' "$sonda/gdb.txt"; then
+            mkdir -p "$RUNNER_TEMP/casos-jonesy"
+            cp "$sonda/gdb.txt" "$RUNNER_TEMP/casos-jonesy/"
+            cat "$sonda/gdb.txt"
+            exit 1
+          fi
+      - run: cargo build --locked -p jonesy-bin
+      - name: Verificar los guiones en una PTY
+        env:
+          CASOS: ${{ matrix.casos }}
+        run: |
+          read -r -a casos <<< "$CASOS"
+          python docs/casos/grabador/grabar.py --verificar --jonesy target/debug/jonesy \
+            --artefactos "$RUNNER_TEMP/casos-jonesy" "${casos[@]}"
+      - name: Comprobar que el checkout sigue limpio
+        if: always()
+        run: |
+          estado=$(git status --porcelain)
+          printf '%s\n' "$estado"
+          test -z "$estado"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: terminal-${{ matrix.grupo }}
+          path: ${{ runner.temp }}/casos-jonesy/
+          if-no-files-found: ignore
+
   msrv:
     name: MSRV (rust-version del workspace)
     runs-on: ubuntu-24.04
