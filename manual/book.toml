@@ -1,0 +1,18 @@
+# Lo copia manual/armar.py a target/manual junto con las páginas que genera.
+[book]
+title = "Manual de jonesy"
+description = "IDE de terminal para la cátedra de Programación I: instalación, uso, examen, entrega y casos de uso grabados."
+authors = ["Cátedra de Programación I · Ingeniería en Computación UNRN Andina"]
+language = "es"
+src = "src"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/INGCOM-UNRN-P1/jonesy"
+site-url = "/jonesy/"
+additional-css = ["tema/asciinema-player.css", "tema/jonesy.css"]
+additional-js = ["tema/asciinema-player.min.js", "tema/grabaciones.js"]
+
+[output.html.search]
+limit-results = 20
