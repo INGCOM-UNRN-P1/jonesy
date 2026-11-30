@@ -75,6 +75,9 @@ laboratorio, en un servidor por SSH o en el examen, desde terminales de 80×24.
 
 La especificación completa está en [`jonesy_spec.md`](jonesy_spec.md); qué se hace
 con jonesy, caso por caso, en [`docs/casos_de_uso.md`](docs/casos_de_uso.md).
+El [manual](https://ingcom-unrn-p1.github.io/jonesy/) reúne esta guía, los
+documentos de `docs/` y la grabación de cada caso de uso en un sitio navegable;
+`python3 manual/armar.py && mdbook build target/manual` lo arma localmente.
 
 ## Instalación
 
