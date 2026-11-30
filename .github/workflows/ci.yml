@@ -162,7 +162,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: El worker y el plugin de ejemplo compilan
-        run: python -m py_compile tools/jonesy-worker-py/jonesy_worker.py docs/plugin-ejemplo.py bin/estres-sesiones
+        run: python -m py_compile tools/jonesy-worker-py/jonesy_worker.py docs/plugin-ejemplo.py bin/estres-sesiones bin/mediciones.py
       - name: Smoke test del worker por JSON-RPC
         run: |
           respuesta=$(printf '%s\n' \
@@ -221,13 +221,40 @@ jobs:
     name: presupuestos de §10
     needs: pruebas
     runs-on: ubuntu-24.04
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - run: cargo build --release --locked
-      - run: bin/bench-tui
+      - name: Preparar el directorio de resultados
+        run: mkdir -p "$RUNNER_TEMP/presupuestos"
+      - name: Presupuestos de §10
+        run: bin/bench-tui --resultados "$RUNNER_TEMP/presupuestos/bench-tui.json"
         env:
           SEGUNDOS: "3"
           SHELL: /bin/sh
       - name: Estrés de §12.5 (20 sesiones en reposo; el presupuesto de memoria se escala)
-        run: bin/estres-sesiones --sesiones 20 --calentamiento 3 --segundos 10
+        # Corre aunque falle el paso anterior, para que el artefacto tenga las dos mediciones.
+        if: ${{ !cancelled() }}
+        run: |
+          bin/estres-sesiones --sesiones 20 --calentamiento 3 --segundos 10 \
+            --resultados "$RUNNER_TEMP/presupuestos/estres-sesiones.json"
+      - name: Resumen de las mediciones
+        if: ${{ !cancelled() }}
+        run: |
+          shopt -s nullglob
+          resultados=("$RUNNER_TEMP"/presupuestos/*.json)
+          if (( ${#resultados[@]} > 0 )); then
+            python bin/mediciones.py resumen "${resultados[@]}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: presupuestos-${{ github.sha }}
+          path: ${{ runner.temp }}/presupuestos/
+          if-no-files-found: warn
+          retention-days: 90
