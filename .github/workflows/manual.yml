@@ -1,0 +1,67 @@
+name: Manual
+
+# Arma el manual (mdBook) desde el README y docs/. En cada PR sólo lo construye, para
+# detectar enlaces rotos; al llegar a main lo publica en GitHub Pages.
+on:
+  push:
+    branches: [main]
+    paths:
+      - README.md
+      - jonesy_spec.md
+      - docs/**
+      - manual/**
+      - .github/workflows/manual.yml
+  pull_request:
+    paths:
+      - README.md
+      - jonesy_spec.md
+      - docs/**
+      - manual/**
+      - .github/workflows/manual.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  construir:
+    name: construir el manual
+    runs-on: ubuntu-24.04
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@0.5.4
+      - name: Armar las páginas y verificar los enlaces
+        run: python -I manual/armar.py --salida target/manual
+      - run: mdbook build target/manual
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: target/manual/book
+
+  publicar:
+    name: publicar en GitHub Pages
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: construir
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.despliegue.outputs.page_url }}
+    steps:
+      - id: despliegue
+        uses: actions/deploy-pages@v5
