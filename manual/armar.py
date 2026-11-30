@@ -13,6 +13,7 @@ una página o a un ancla que no existe, para que la CI no publique enlaces rotos
 
 import argparse
 import hashlib
+import html
 import os
 import posixpath
 import re
@@ -148,6 +149,16 @@ def partir_readme():
     return paginas, destinos
 
 
+def con_portada(texto):
+    """Pone el dibujo de manual/portada.txt debajo del título de la introducción."""
+    with open(os.path.join(MANUAL, "portada.txt"), encoding="utf-8") as f:
+        dibujo = html.escape(f.read().rstrip("\n"))
+    portada = (f'<pre class="portada" role="img" aria-label="Jonesy, el gato, duerme sobre un '
+               f'monitor con jonesy abierto">{dibujo}</pre>\n')
+    titulo, _, resto = texto.partition("\n")
+    return f"{titulo}\n\n{portada}{resto}"
+
+
 class Manual:
     def __init__(self, salida):
         self.salida = salida
@@ -215,7 +226,7 @@ class Manual:
     def armar(self):
         for pagina, partes in self.readme.items():
             if pagina == "introduccion.md":
-                texto = "".join(partes[:1]) + "".join(subir_titulos(p, 0) for p in partes[1:])
+                texto = con_portada("".join(partes[:1])) + "".join(subir_titulos(p, 0) for p in partes[1:])
             else:
                 texto = "".join(subir_titulos(p, 1) for p in partes)
             self.agregar(pagina, "README.md", texto)

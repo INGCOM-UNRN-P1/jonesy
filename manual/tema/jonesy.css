@@ -10,3 +10,13 @@
     display: block;
     overflow-x: auto;
 }
+
+/* Dibujo de la portada (manual/portada.txt). */
+pre.portada {
+    width: fit-content;
+    margin: 1em auto 2em;
+    padding: 0;
+    background: none;
+    color: var(--fg);
+    line-height: 1.2;
+}
