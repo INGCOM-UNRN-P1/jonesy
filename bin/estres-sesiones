@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Estrés de §12.5: N sesiones de jonesy en reposo a la vez.
 
-    bin/estres-sesiones [--sesiones 100] [--calentamiento 5] [--segundos 30]
+    bin/estres-sesiones [--sesiones 100] [--calentamiento 5] [--segundos 30] [--resultados r.json]
 
 Levanta N jonesy reales, cada uno en su propia terminal virtual (120x40) y con su copia
 de un proyecto típico (main.c, consigna, repo git con un cambio), con telemetría, quick-doc
@@ -12,6 +12,8 @@ y el sondeo de git activos. Tras el calentamiento mide durante `--segundos`:
 
 Presupuesto (para 100 sesiones en un servidor de 8 núcleos): ≤ 5,5 GiB y < 1,5 %. Con
 menos sesiones el de memoria se escala en proporción. Sale con 1 si se excede.
+Con --resultados guarda las mediciones, el commit y el entorno en un JSON
+(ver bin/mediciones.py).
 Sólo Linux (lee /proc). Al final corta todas las sesiones con SIGHUP.
 """
 
@@ -30,6 +32,8 @@ import termios
 import time
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(RAIZ, "bin"))
+import mediciones  # noqa: E402
 TICKS = os.sysconf("SC_CLK_TCK")
 PAGINA = os.sysconf("SC_PAGE_SIZE")
 
@@ -143,6 +147,7 @@ def main():
     ap.add_argument("--sesiones", type=int, default=100)
     ap.add_argument("--calentamiento", type=float, default=5)
     ap.add_argument("--segundos", type=float, default=30)
+    ap.add_argument("--resultados", help="JSON con las mediciones, el commit y el entorno")
     ap.add_argument("--jonesy", default=os.environ.get("JONESY",
                                                        os.path.join(RAIZ, "target/release/jonesy")))
     a = ap.parse_args()
@@ -181,6 +186,23 @@ def main():
         print(f"CPU global en reposo: {cpu:.3f} % de {nucleos} núcleos"
               f" en {transcurrido:.0f} s  presupuesto < 1,5 %")
         ok = vivas == a.sesiones and gib <= tope_mem and cpu < 1.5
+        if a.resultados:
+            registro = [
+                mediciones.medicion("estres_vivas", "sesiones vivas al final", vivas, "sesiones",
+                                    a.sesiones, ">="),
+                mediciones.medicion("estres_memoria", "memoria total de las sesiones",
+                                    round(gib, 4), "GiB", round(tope_mem, 4)),
+                mediciones.medicion("estres_memoria_sesion", "memoria por sesión",
+                                    round(rss / 2**20 / a.sesiones, 3), "MiB"),
+                mediciones.medicion("estres_cpu", "CPU global en reposo", round(cpu, 4), "%",
+                                    1.5, "<"),
+                mediciones.medicion("estres_procesos", "procesos medidos", len(pids), "procesos"),
+            ]
+            parametros = {"sesiones": a.sesiones, "calentamiento": a.calentamiento,
+                          "segundos": a.segundos}
+            mediciones.guardar(a.resultados, mediciones.armar(
+                "estres-sesiones", registro, parametros, a.jonesy))
+            print(f"── resultados en {a.resultados}")
     finally:
         for p, _ in sesiones:
             try:

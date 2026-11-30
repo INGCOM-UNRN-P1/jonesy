@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 # Benchmarks de §10 de la especificación sobre un proyecto de prueba.
 #
-#   bin/bench-tui [proyecto]
+#   bin/bench-tui [--resultados archivo.json] [proyecto]
 #
 # Sin argumento arma un proyecto típico en un directorio temporal: main.c, una
 # consigna Markdown con tabla y bloque de código, y 500 archivos en un repo git.
-# Sale con código 1 si alguna medición excede su presupuesto.
+# Con --resultados guarda cada medición, su presupuesto, el commit y el entorno en
+# un JSON (ver bin/mediciones.py). Sale con código 1 si alguna medición excede su
+# presupuesto.
 set -euo pipefail
+
+resultados=""
+if [[ "${1:-}" == "--resultados" ]]; then
+    resultados="${2:?--resultados necesita un archivo}"
+    shift 2
+fi
 
 raiz="$(cd "$(dirname "$0")/.." && pwd)"
 jonesy="${JONESY:-$raiz/target/release/jonesy}"
@@ -14,10 +22,32 @@ if [[ ! -x "$jonesy" ]]; then
     (cd "$raiz" && cargo build --release --quiet)
 fi
 
+temporales=()
+trap 'rm -rf "${temporales[@]}"' EXIT
+
+mediciones=""
+if [[ -n "$resultados" ]]; then
+    mediciones="$(mktemp)"
+    temporales+=("$mediciones")
+    export JONESY_MEDICIONES="$mediciones"
+fi
+# Medición tomada por el script: id, nombre, valor, unidad y presupuesto (vacío: informativa).
+anotar() {
+    [[ -n "$mediciones" ]] || return 0
+    local presupuesto=null ok=""
+    if [[ -n "$5" ]]; then
+        presupuesto="$5"
+        ok=$(awk -v v="$3" -v p="$5" 'BEGIN { print (v <= p) ? "true" : "false" }')
+        ok=", \"criterio\": \"<=\", \"ok\": $ok"
+    fi
+    printf '{"id": "%s", "nombre": "%s", "valor": %s, "unidad": "%s", "presupuesto": %s%s}\n' \
+        "$1" "$2" "$3" "$4" "$presupuesto" "$ok" >> "$mediciones"
+}
+
 proyecto="${1:-}"
 if [[ -z "$proyecto" ]]; then
     proyecto="$(mktemp -d)"
-    trap 'rm -rf "$proyecto"' EXIT
+    temporales+=("$proyecto")
     cat > "$proyecto/main.c" <<'C'
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,11 +100,26 @@ correr --benchmark-session "$proyecto" --segundos "${SEGUNDOS:-10}"
 
 if [[ -x /usr/bin/time ]]; then
     echo "── RSS máximo medido por /usr/bin/time (sesión de 3 s)"
-    /usr/bin/time -v "$jonesy" --benchmark-session "$proyecto" --segundos 3 2>&1 | grep 'Maximum resident' || true
+    # Las mediciones de esta sesión auxiliar no van al registro: sólo interesa su RSS.
+    rss=$(JONESY_MEDICIONES="" /usr/bin/time -v "$jonesy" --benchmark-session "$proyecto" --segundos 3 2>&1 \
+        | grep 'Maximum resident' || true)
+    echo "$rss"
+    kib="${rss##*: }"
+    if [[ "$kib" =~ ^[0-9]+$ ]]; then
+        anotar rss_time_sesion "RSS máximo con hijos (/usr/bin/time, sesión de 3 s)" \
+            "$(awk -v k="$kib" 'BEGIN { printf "%.3f", k / 1024 }')" MiB ""
+    fi
 fi
 tam=$(stat -c %s "$jonesy")
 echo "── tamaño del binario: $((tam / 1024)) KiB (presupuesto ≤ 25 MiB)"
 if (( tam > 25 * 1024 * 1024 )); then fallas=$((fallas + 1)); fi
+anotar binario "tamaño del binario" "$(awk -v b="$tam" 'BEGIN { printf "%.3f", b / 1048576 }')" MiB 25
+
+if [[ -n "$resultados" ]]; then
+    python3 "$raiz/bin/mediciones.py" armar --herramienta bench-tui --jsonl "$mediciones" \
+        --salida "$resultados" --jonesy "$jonesy" --parametro "segundos=${SEGUNDOS:-10}" \
+        --parametro "proyecto=${1:-típico}"
+fi
 
 if (( fallas > 0 )); then
     echo "✗ $fallas medición(es) exceden el presupuesto"
