@@ -9,13 +9,47 @@ use jonesy_tui::{App, Opciones};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
 
-fn informar(nombre: &str, valor: f64, unidad: &str, presupuesto: f64) -> bool {
+/// Variable con la ruta del JSONL donde se agrega cada medición (ver `bin/mediciones.py`).
+const VAR_MEDICIONES: &str = "JONESY_MEDICIONES";
+
+fn informar(id: &str, nombre: &str, valor: f64, unidad: &str, presupuesto: f64) -> bool {
     let ok = valor <= presupuesto;
     println!(
         "{nombre}: {valor:.3} {unidad} (presupuesto ≤ {presupuesto} {unidad}) {}",
         if ok { "OK" } else { "EXCEDE" }
     );
-    ok
+    let Some(ruta) = std::env::var_os(VAR_MEDICIONES) else {
+        return ok;
+    };
+    let registro = serde_json::json!({
+        "id": id,
+        "nombre": nombre,
+        "valor": valor,
+        "unidad": unidad,
+        "presupuesto": presupuesto,
+        "criterio": "<=",
+        "ok": ok,
+    });
+    match registrar(Path::new(&ruta), &registro) {
+        Ok(()) => ok,
+        Err(e) => {
+            // Si se pidió el registro, una medición que no queda guardada cuenta como falla.
+            eprintln!(
+                "no se pudo registrar {id} en {}: {e}",
+                Path::new(&ruta).display()
+            );
+            false
+        }
+    }
+}
+
+fn registrar(ruta: &Path, registro: &serde_json::Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(ruta)?;
+    writeln!(f, "{registro}")
 }
 
 fn salida(ok: bool) -> anyhow::Result<ExitCode> {
@@ -66,6 +100,7 @@ pub fn arranque(dir: &Path) -> anyhow::Result<ExitCode> {
     term.draw(|f| jonesy_tui::dibujo::dibujar(f, &mut app))?;
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     salida(informar(
+        "arranque",
         "arranque (proyecto + primer cuadro)",
         ms,
         "ms",
@@ -92,6 +127,7 @@ pub fn sesion(dir: &Path, segundos: u64) -> anyhow::Result<ExitCode> {
     let (rss, pico) = rss_mib(None);
     println!("sesión: {cuadros} cuadros en {segundos} s; RSS actual {rss:.1} MiB");
     salida(informar(
+        "rss_sesion",
         "RSS pico (consigna + C + git + quick-doc + terminal)",
         pico,
         "MiB",
@@ -126,14 +162,20 @@ pub fn doc_lookup(funcion: &str) -> anyhow::Result<ExitCode> {
     let cuadro = t.elapsed().as_secs_f64() * 1000.0;
     println!("símbolo detectado: {}", titulo.trim());
     let ok = informar(
+        "quickdoc_consulta",
         "quick-doc: detección + documentación",
         por_consulta,
         "ms",
         70.0,
     );
     salida(
-        informar("quick-doc: cuadro completo", cuadro, "ms", 70.0)
-            && ok
+        informar(
+            "quickdoc_cuadro",
+            "quick-doc: cuadro completo",
+            cuadro,
+            "ms",
+            70.0,
+        ) && ok
             && !titulo.contains("quick-doc"),
     )
 }
@@ -164,8 +206,23 @@ pub fn telemetria() -> anyhow::Result<ExitCode> {
     let max = tiempos[n - 1].as_secs_f64() * 1000.0;
     let v = jonesy_telemetry::verificar(&log)?;
     println!("{n} eventos; p50 {p50:.4} ms · p99 {p99:.4} ms · máx {max:.3} ms · vaciado final {cierre:.1} ms · cadena {}", if v.integra() { "íntegra" } else { "ROTA" });
-    let ok = informar("telemetría: latencia p99 por evento", p99, "ms", 1.0);
-    salida(informar("telemetría: latencia máxima por evento", max, "ms", 2.0) && ok && v.integra())
+    let ok = informar(
+        "telemetria_p99",
+        "telemetría: latencia p99 por evento",
+        p99,
+        "ms",
+        1.0,
+    );
+    salida(
+        informar(
+            "telemetria_max",
+            "telemetría: latencia máxima por evento",
+            max,
+            "ms",
+            2.0,
+        ) && ok
+            && v.integra(),
+    )
 }
 
 pub fn git_status(dir: &Path) -> anyhow::Result<ExitCode> {
@@ -183,6 +240,7 @@ pub fn git_status(dir: &Path) -> anyhow::Result<ExitCode> {
     tiempos.sort_by(|a, b| a.partial_cmp(b).unwrap());
     println!("{entradas} entradas en el estado");
     salida(informar(
+        "git_status",
         "git status --porcelain=v2 (mediana de 21)",
         tiempos[10],
         "ms",
@@ -235,6 +293,7 @@ pub fn markdown(archivo: Option<&Path>) -> anyhow::Result<ExitCode> {
         doc.enlaces.len()
     );
     salida(informar(
+        "markdown",
         "primer render de Markdown con estilos",
         ms,
         "ms",
@@ -275,6 +334,7 @@ pub fn plugins(dir: &Path) -> anyhow::Result<ExitCode> {
     tel.cerrar()?;
     println!("worker lanzado y primera llamada en {arranque:.1} ms; RSS jonesy {propio:.1} MiB (antes {base:.1}) + worker {worker:.1} MiB");
     salida(informar(
+        "rss_plugins",
         "RSS jonesy + worker Python",
         propio + worker,
         "MiB",
