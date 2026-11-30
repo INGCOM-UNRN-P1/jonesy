@@ -1023,7 +1023,21 @@ pub fn guardar_atomico(ruta: &Path, datos: &[u8]) -> std::io::Result<usize> {
         tmp.as_file().set_permissions(permisos)?;
     }
     tmp.as_file().sync_all()?;
-    tmp.persist(ruta).map_err(|e| e.error)?;
+    let mut archivo_tmp = tmp;
+    for intento in 0..5 {
+        match archivo_tmp.persist(ruta) {
+            Ok(_) => break,
+            Err(e)
+                if cfg!(windows)
+                    && e.error.kind() == std::io::ErrorKind::PermissionDenied
+                    && intento < 4 =>
+            {
+                archivo_tmp = e.file;
+                std::thread::sleep(std::time::Duration::from_millis(5 * (intento as u64 + 1)));
+            }
+            Err(e) => return Err(e.error),
+        }
+    }
     if let Ok(d) = fs::File::open(dir) {
         let _ = d.sync_all();
     }
