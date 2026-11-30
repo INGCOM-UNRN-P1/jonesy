@@ -31,7 +31,7 @@ P0 cubre pérdida de trabajo y entregas incorrectas. P1 prepara la validación d
 
 - **Pruebas de punta a punta en CI (M) · implementadas y verificadas localmente.** El modo `--verificar` ejecuta CU-02, CU-08, CU-14, CU-26 y CU-29 en Linux desde el workflow. Otro job exige que GDB pueda detener un proceso real antes de ejecutar CU-17. Cada fallo devuelve un código distinto de cero y publica la pantalla y el último paso como artefacto. El workflow comprueba que el checkout queda limpio. **Cierre pendiente:** primera corrida en GitHub. [Guiones](docs/casos/grabador/guiones.py) · [Workflow](.github/workflows/ci.yml)
 - **Instalación y plataformas (M) · verificación manual pendiente.** Rust 1.88.0 se comprobó con el lockfile en los cinco destinos. Se validaron el inventario, el contenido y los hashes del release publicado. El workflow comprueba cada binario extraído y coteja los hashes antes de publicar. La matriz distingue el recorrido Linux de los chequeos cruzados y las comprobaciones en runners. **Cierre pendiente:** primera corrida del workflow actualizado y recorridos interactivos en Windows con UCRT64 y en macOS. Si la E/S del inferior bloquea el recorrido de Windows, registrar el caso al evaluar ConPTY. [Release](.github/workflows/release.yml) · [Matriz de plataformas](docs/plataformas.md)
-- **Presupuestos de rendimiento (S).** Guardar como artefactos de CI las mediciones que ya generan `bin/bench-tui` y `bin/estres-sesiones`, junto con el commit y el entorno. Ejecutar 100 sesiones en el servidor de cátedra antes del despliegue. **Cierre:** resultados comparables entre revisiones, con los umbrales vigentes y evidencia para la concurrencia prevista. [Presupuestos](README.md#rendimiento-10) · [Estrés](bin/estres-sesiones)
+- **Presupuestos de rendimiento (S) · implementado y verificado localmente.** `bin/bench-tui` y `bin/estres-sesiones` aceptan `--resultados` y guardan un JSON con cada medición, su presupuesto vigente, el commit y el entorno. `bin/mediciones.py` resume una corrida y compara dos, y avisa cuando cambian la CPU, los núcleos o los parámetros. El job de presupuestos publica la tabla en el resumen y sube `presupuestos-<sha>` como artefacto aunque falle una medición. Una medición que no se puede registrar cuenta como falla. **Cierre pendiente:** primera corrida en GitHub y 100 sesiones en el servidor de cátedra con `--resultados` antes del despliegue. [Resultados comparables](README.md#resultados-comparables) · [Mediciones](bin/mediciones.py)
 
 ### 3. Mejorar la práctica cotidiana · P2
 
@@ -41,7 +41,7 @@ P0 cubre pérdida de trabajo y entregas incorrectas. P1 prepara la validación d
 
 ## Orden de implementación
 
-El siguiente cambio de código son los presupuestos de rendimiento. La validación interactiva de Windows y macOS queda pendiente de equipos con esos sistemas. Antes de publicar un release para uso en exámenes deben pasar los recorridos de recuperación y entrega en CI y quedar documentado el alcance por plataforma.
+El siguiente cambio de código es la comparación de salidas (P2). La validación interactiva de Windows y macOS queda pendiente de equipos con esos sistemas. Antes de publicar un release para uso en exámenes deben pasar los recorridos de recuperación y entrega en CI, quedar documentado el alcance por plataforma y guardarse la medición de 100 sesiones en el servidor de cátedra.
 
 Las integraciones externas con dredd y corbel quedan para coordinación posterior. Dentro de P2, conviene empezar por el diff de salidas y usar los cambios siguientes para modularizar las áreas que se tocan. [Dependencias externas](PENDIENTES.md#lo-que-queda-fuera-del-perfil-estudiante)
 
@@ -56,3 +56,9 @@ Las integraciones externas con dredd y corbel quedan para coordinación posterio
 
 - `cargo test --locked --offline -p jonesy-bin --test corte` pasó en paralelo y con `--test-threads=1`.
 - Pasaron formato, Clippy y 327 pruebas del workspace. Se excluyeron seis pruebas que requieren GDB con `ptrace`, restringido en este entorno. La corrida de CI con el cambio queda pendiente.
+
+## Verificación de los presupuestos
+
+- `SEGUNDOS=2 SHELL=/bin/sh bin/bench-tui --resultados …` y `bin/estres-sesiones --sesiones 5 --resultados …` pasaron en Fedora y generaron los JSON. `bin/mediciones.py resumen` y `comparar` los leyeron.
+- Con `JONESY_MEDICIONES` apuntando a una ruta inexistente, el benchmark terminó con código 1.
+- Pasaron formato y Clippy de `jonesy-bin`. La corrida del job en CI queda pendiente.

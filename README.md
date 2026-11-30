@@ -352,6 +352,30 @@ alguno se excede. Medido en release (Fedora 44, x86-64):
 jonesy reales, cada uno en su terminal virtual y con su copia de un proyecto
 (repo git, consigna, telemetría), y suma RSS y CPU de todos sus procesos.
 
+### Resultados comparables
+
+Los dos scripts aceptan `--resultados archivo.json` y guardan cada medición con
+su presupuesto vigente, el commit medido (y si el árbol tenía cambios) y el
+entorno: sistema, CPU, núcleos, memoria, `rustc` y versión de jonesy.
+`bin/mediciones.py` los muestra y compara:
+
+```sh
+bin/bench-tui --resultados antes.json
+# ... cambio ...
+bin/bench-tui --resultados despues.json
+bin/mediciones.py comparar antes.json despues.json   # tabla Markdown con el cambio en %
+bin/mediciones.py resumen despues.json
+```
+
+`comparar` avisa si cambian la CPU, los núcleos o los parámetros, porque entonces
+la diferencia puede no deberse al código. La CI guarda los dos JSON de cada
+commit como artefacto `presupuestos-<sha>` durante 90 días y vuelca la tabla en
+el resumen del job; `gh run download <id> -n presupuestos-<sha>` los baja. La
+CI corre el estrés con 20 sesiones en un runner compartido: antes de desplegar
+en el servidor de cátedra conviene correr allí
+`bin/estres-sesiones --sesiones 100 --resultados servidor.json` y conservar el
+JSON como evidencia de la concurrencia prevista.
+
 En reposo el bucle duerme en el canal de avisos: sin eventos sólo despierta cada
 2 s para mirar las fechas de `.git/HEAD` e índice (y cada 1 s en examen, por el
 cronómetro). `/usr/bin/time` suma los procesos hijos: con un `.bashrc` pesado la
