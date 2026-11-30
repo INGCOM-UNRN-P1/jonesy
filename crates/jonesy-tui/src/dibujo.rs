@@ -2175,7 +2175,6 @@ fn dibujar_depurador(f: &mut Frame, app: &mut App, r: Rect, foco: bool) -> Optio
     }
 }
 
-
 // ------------------------------------------------------------------ barra de estado
 
 fn dibujar_estado(f: &mut Frame, app: &mut App, r: Rect) {
@@ -2388,7 +2387,6 @@ fn dibujar_estado(f: &mut Frame, app: &mut App, r: Rect) {
 }
 
 // ------------------------------------------------------------------ modales
-
 
 /// Borra un área (para un modal o un panel flotante) y la pinta con el fondo del tema.
 fn limpiar(f: &mut Frame, r: Rect) {

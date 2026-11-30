@@ -539,4 +539,3 @@ fn dibujar_catscan(f: &mut Frame, app: &mut App, r: Rect, foco: bool) {
         );
     }
 }
-
