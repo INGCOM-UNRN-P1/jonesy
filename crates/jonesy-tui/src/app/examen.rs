@@ -317,3 +317,192 @@ impl App {
         });
     }
 }
+
+impl App {
+    /// Examen → Pausar: el docente pausa el cronómetro con su código (el SHA-256 está en
+    /// `[examen] pausa_sha256`). Reanudar no pide código: sólo le devuelve tiempo a correr.
+    pub(super) fn pedir_pausa_examen(&mut self) {
+        let Some(e) = &self.examen else {
+            self.avisar("La pausa sólo existe en modo examen.", Nivel::Aviso);
+            return;
+        };
+        if e.estado.entregado {
+            self.avisar("El examen ya se entregó.", Nivel::Info);
+        } else if e.estado.pausado_desde.is_some() {
+            self.alternar_pausa_examen();
+        } else if self.proyecto.config.examen.pausa_sha256.trim().is_empty() {
+            self.avisar(
+                "Este examen no admite pausas (falta [examen] pausa_sha256 en .jonesy.toml).",
+                Nivel::Aviso,
+            );
+        } else {
+            self.modal = Some(Modal::CodigoPausa {
+                texto: String::new(),
+            });
+        }
+    }
+
+    pub(super) fn pausar_examen(&mut self, codigo: &str) {
+        let esperado = self
+            .proyecto
+            .config
+            .examen
+            .pausa_sha256
+            .trim()
+            .to_lowercase();
+        if jonesy_core::sha256_hex(codigo.trim().as_bytes()) != esperado {
+            self.tel(TelemetryEvent::CommandExec {
+                command: "jonesy: pausa del examen rechazada (código incorrecto)".into(),
+                exit_code: Some(1),
+            });
+            self.avisar(
+                "Código incorrecto: la pausa la autoriza el docente.",
+                Nivel::Error,
+            );
+            return;
+        }
+        self.alternar_pausa_examen();
+    }
+
+    pub(super) fn alternar_pausa_examen(&mut self) {
+        self.guardar_todo();
+        let dir = self.proyecto.dir_estado();
+        let Some(e) = &mut self.examen else { return };
+        e.estado.alternar_pausa(jonesy_core::ahora_unix());
+        let _ = e.estado.guardar(&dir);
+        let (pausa, total) = (e.estado.pausado_desde.is_some(), e.estado.pausado_s);
+        self.tel(TelemetryEvent::CommandExec {
+            command: if pausa {
+                "jonesy: examen en pausa (autorizada por el docente)".into()
+            } else {
+                format!("jonesy: examen reanudado ({total} s en pausa en total)")
+            },
+            exit_code: Some(0),
+        });
+        if pausa {
+            self.avisar(
+                "Examen en pausa: el cronómetro no corre y no se puede editar. Examen → Reanudar sigue.",
+                Nivel::Aviso,
+            );
+        } else {
+            self.avisar(
+                "Examen reanudado: el cronómetro sigue corriendo.",
+                Nivel::Ok,
+            );
+        }
+    }
+
+    /// Temporizadores del examen: autoguardado y avisos de tiempo.
+    pub(super) fn tic_examen(&mut self) {
+        let Some(e) = &mut self.examen else { return };
+        if e.estado.entregado {
+            return;
+        }
+        let autoguardar = e.ultimo_autoguardado.elapsed() >= AUTOGUARDADO;
+        let restante = e.estado.restante_s(jonesy_core::ahora_unix());
+        let mut aviso = None;
+        if let Some(r) = restante {
+            for m in AVISOS_MIN {
+                if r <= (m * 60) as i64 && r > 0 && e.avisos_dados.insert(m) {
+                    aviso = Some((format!("Quedan {m} minutos de examen."), Nivel::Aviso));
+                }
+            }
+            if r <= 0 && e.avisos_dados.insert(0) {
+                aviso = Some((
+                    "Se terminó el tiempo del examen: entregá con F12.".into(),
+                    Nivel::Error,
+                ));
+            }
+        }
+        if autoguardar {
+            e.ultimo_autoguardado = Instant::now();
+            self.guardar_todo();
+        }
+        if let Some((m, n)) = aviso {
+            self.avisar(m, n);
+        }
+    }
+
+    /// Empieza un simulacro de `min` minutos.
+    pub fn empezar_simulacro(&mut self, min: u64) {
+        let min = min.clamp(1, 600);
+        self.simulacro = Some(Simulacro {
+            inicio: Instant::now(),
+            duracion: Duration::from_secs(min * 60),
+            avisos: BTreeSet::new(),
+            compilaciones: 0,
+            con_errores: 0,
+            ejecuciones: 0,
+            pruebas: None,
+        });
+        self.avisar(
+            format!(
+                "Simulacro de {min} min: como en el examen, pero sin entregar. F12 lo termina."
+            ),
+            Nivel::Info,
+        );
+    }
+
+    /// Termina el simulacro y muestra el resumen.
+    pub fn terminar_simulacro(&mut self) {
+        let Some(s) = self.simulacro.take() else {
+            self.avisar(
+                "No hay un simulacro en curso (Archivo → Simulacro de examen…).",
+                Nivel::Aviso,
+            );
+            return;
+        };
+        let usado = s
+            .inicio
+            .elapsed()
+            .as_secs()
+            .div_ceil(60)
+            .min(s.duracion.as_secs() / 60);
+        let mut t = format!(
+            "# Fin del simulacro\n\n- **Tiempo:** usaste {usado} de {} min.\n- **Compilaciones:** {} ({} con errores).\n- **Ejecuciones:** {}.\n",
+            s.duracion.as_secs() / 60,
+            s.compilaciones,
+            s.con_errores,
+            s.ejecuciones
+        );
+        match s.pruebas {
+            Some((p, 0)) => {
+                t.push_str(&format!("- **Pruebas:** pasan las {p} (última corrida).\n"))
+            }
+            Some((p, f)) => t.push_str(&format!(
+                "- **Pruebas:** {p} pasan, {f} fallan (última corrida).\n"
+            )),
+            None => t.push_str("- **Pruebas:** no las corriste (Ctrl+F6).\n"),
+        }
+        t.push_str(
+            "\nEn el examen real (jonesy --exam) los archivos se guardan solos, cada edición queda en la \
+             bitácora y **F12 entrega**: el paquete se sella y ya no se puede modificar.\n",
+        );
+        let ancho = self.tam.0.saturating_sub(10).clamp(40, 90);
+        self.modal = Some(Modal::Visor {
+            titulo: "Simulacro".into(),
+            lineas: markdown::renderizar(&t, ancho, &self.sim).lineas,
+            desplazamiento: 0,
+        });
+    }
+
+    /// Avisos del simulacro (15, 5 y 1 minuto) y fin del tiempo.
+    pub(super) fn tic_simulacro(&mut self) {
+        let Some(s) = &mut self.simulacro else { return };
+        let resta = s.duracion.saturating_sub(s.inicio.elapsed()).as_secs();
+        let mut aviso = None;
+        for m in [15u64, 5, 1] {
+            if resta <= m * 60 && resta > 0 && s.avisos.insert(m) {
+                aviso = Some(format!("Simulacro: quedan {m} minuto(s)."));
+            }
+        }
+        if resta == 0 {
+            self.avisar("Se terminó el tiempo del simulacro.", Nivel::Aviso);
+            self.terminar_simulacro();
+            return;
+        }
+        if let Some(a) = aviso {
+            self.avisar(a, Nivel::Aviso);
+        }
+    }
+}

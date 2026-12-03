@@ -358,3 +358,104 @@ impl App {
         }
     }
 }
+
+impl App {
+    pub fn alternar_breakpoint(&mut self, linea: usize) {
+        let Some(ruta) = self.activo_ruta() else {
+            return;
+        };
+        let clave = (ruta.clone(), linea + 1);
+        let poner = !self.breakpoints.remove(&clave);
+        if poner {
+            self.breakpoints.insert(clave);
+        }
+        if let Some(d) = &mut self.depuracion {
+            let _ = if poner {
+                d.gdb.poner_breakpoint(&ruta, linea + 1)
+            } else {
+                d.gdb.quitar_breakpoint(&ruta, linea + 1)
+            };
+        }
+    }
+
+    /// Depurar → Correr hasta el cursor (Ctrl+F10): sin poner un breakpoint.
+    pub fn correr_hasta_cursor(&mut self) {
+        let Some(ruta) = self.activo_ruta() else {
+            return;
+        };
+        let linea = self.buf().buf.linea_columna().0 + 1;
+        if let Some(d) = &mut self.depuracion {
+            if d.gdb.corriendo {
+                self.avisar(
+                    "El programa está corriendo: esperá a que se detenga.",
+                    Nivel::Aviso,
+                );
+                return;
+            }
+            let _ = d.gdb.correr_hasta(&ruta, linea);
+            return;
+        }
+        // Sin depuración: arranca y se detiene en la línea del cursor en vez de en main.
+        self.hasta_linea = Some((ruta, linea));
+        self.compilar(Luego::Depurar);
+    }
+
+    /// Depurar → Vigilar: agrega la expresión (y la evalúa si el programa está detenido) o
+    /// la quita si ya estaba.
+    pub(super) fn alternar_vigilada(&mut self, expresion: &str) {
+        if expresion.is_empty() {
+            return;
+        }
+        if let Some(i) = self.vigiladas.iter().position(|(e, _)| e == expresion) {
+            self.vigiladas.remove(i);
+            self.avisar(format!("Ya no se vigila «{expresion}»."), Nivel::Info);
+            return;
+        }
+        self.vigiladas.push((expresion.to_string(), None));
+        let i = self.vigiladas.len() - 1;
+        if let Some(d) = self.depuracion.as_mut().filter(|d| !d.gdb.corriendo) {
+            let _ = d.gdb.evaluar(expresion, i);
+        }
+        self.lateral = Some(Lateral::Variables);
+        self.avisar(
+            format!("Vigilando «{expresion}»: se recalcula en cada paso (repetirla la quita)."),
+            Nivel::Ok,
+        );
+    }
+
+    /// Con el programa detenido, pide el valor del nombre bajo el cursor (o el mouse) si
+    /// cambió (#31). Sale en la barra de estado.
+    pub(super) fn pedir_valor_cursor(&mut self) {
+        let Some(d) = self.depuracion.as_mut() else {
+            self.valor_cursor = None;
+            return;
+        };
+        if d.gdb.corriendo || d.ubicacion.is_none() {
+            return;
+        }
+        let b = &self.buffers[self.activo].buf;
+        let palabra = self
+            .hover
+            .clone()
+            .or_else(|| b.palabra_en(b.cursor))
+            .filter(|p| {
+                p.chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphabetic() || c == '_')
+                    && !jonesy_core::completar::es_reservada(p)
+            });
+        let Some(palabra) = palabra else {
+            self.valor_cursor = None;
+            return;
+        };
+        if self
+            .valor_cursor
+            .as_ref()
+            .is_some_and(|(n, _)| *n == palabra)
+        {
+            return;
+        }
+        let _ = d.gdb.evaluar(&palabra, usize::MAX);
+        self.valor_cursor = Some((palabra, None));
+    }
+}

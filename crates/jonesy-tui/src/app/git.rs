@@ -306,3 +306,238 @@ impl App {
         }
     }
 }
+
+impl App {
+    pub fn refrescar_git(&mut self) {
+        if let Some(r) = &self.repo {
+            self.git_marca = r.marca();
+            self.git_estado = r.estado().ok();
+            self.ultimo_sondeo_git = Instant::now();
+            if let Some(e) = &self.git_estado {
+                self.git.sel = self.git.sel.min(e.entradas.len().saturating_sub(1));
+            }
+        }
+    }
+
+    pub(super) fn sondear_git(&mut self) {
+        if self.ultimo_sondeo_git.elapsed() < SONDEO_GIT {
+            return;
+        }
+        self.ultimo_sondeo_git = Instant::now();
+        self.sondear_doc();
+        self.revisar_archivos_nuevos();
+        // Archivos creados, borrados o renombrados desde afuera (una herramienta, la terminal):
+        // el explorador y las marcas de git los muestran sin tener que apretar r.
+        let huella = self.explorador.huella(&self.proyecto.raiz);
+        if huella != self.huella_explorador {
+            self.huella_explorador = huella;
+            self.explorador.reconstruir(&self.proyecto.raiz);
+            self.refrescar_git();
+            return;
+        }
+        if let Some(r) = &self.repo {
+            let marca = r.marca();
+            if marca != self.git_marca {
+                self.refrescar_git();
+            }
+        }
+    }
+
+    /// Compara el buffer activo (aunque no esté guardado) con su versión en git (HEAD) o,
+    /// fuera de un repositorio, con el archivo en disco.
+    pub(super) fn diff_archivo(&mut self) {
+        let Some(ruta) = self.activo_ruta() else {
+            self.avisar("Este buffer no tiene archivo.", Nivel::Aviso);
+            return;
+        };
+        let actual = self.buf().buf.contenido();
+        let en_git = self
+            .repo
+            .as_ref()
+            .and_then(|r| r.relativa(&ruta).and_then(|rel| r.contenido(&rel, false)));
+        let (titulo, viejo) = match en_git {
+            Some(head) => (
+                format!("{} (HEAD → editor)", self.proyecto.relativa(&ruta)),
+                head,
+            ),
+            None => (
+                format!("{} (disco → editor)", self.proyecto.relativa(&ruta)),
+                std::fs::read_to_string(&ruta).unwrap_or_default(),
+            ),
+        };
+        let filas = jonesy_core::diff::comparar(&viejo, &actual, 3);
+        if filas.is_empty() {
+            self.avisar("Sin cambios.", Nivel::Info);
+            return;
+        }
+        self.abrir_diff(titulo, filas);
+    }
+
+    pub(super) fn abrir_diff(&mut self, titulo: String, filas: Vec<jonesy_core::diff::FilaDiff>) {
+        // El lenguaje sale del nombre del archivo en el título («main.c (HEAD → editor)»).
+        let archivo = titulo
+            .split(" (")
+            .next()
+            .unwrap_or(&titulo)
+            .rsplit(" → ")
+            .next()
+            .unwrap_or(&titulo);
+        let lenguaje = Lenguaje::de_ruta(Path::new(archivo.trim()));
+        self.modal = Some(Modal::Diff {
+            titulo,
+            filas,
+            desplazamiento: 0,
+            lado_a_lado: self.preferir_lado_a_lado,
+            desplazamiento_h: 0,
+            lenguaje,
+        });
+    }
+
+    /// Confirma deshacer el último commit; se niega si ya está en el remoto (push).
+    /// `d` en el panel de git o Git → Descartar: pide confirmación para volver el archivo
+    /// al último commit.
+    pub(super) fn pedir_descartar(&mut self, rel: String) {
+        let Some(e) = self.git_estado.clone() else {
+            self.avisar("El proyecto no está en un repositorio git.", Nivel::Aviso);
+            return;
+        };
+        let Some(entrada) = e.entradas.iter().find(|x| x.ruta == rel) else {
+            self.avisar(
+                format!("«{rel}» no tiene cambios desde el último commit."),
+                Nivel::Info,
+            );
+            return;
+        };
+        if entrada.tipo == jonesy_git::TipoEntrada::SinSeguimiento {
+            self.avisar(
+                format!("«{rel}» es nuevo (nunca se hizo commit): no hay versión anterior. Si sobra, borralo desde el explorador (Supr)."),
+                Nivel::Aviso,
+            );
+            return;
+        }
+        self.descartar_pendiente = Some(rel.clone());
+        self.modal = Some(Modal::Confirmar {
+            titulo: "Descartar cambios".into(),
+            mensaje: format!(
+                "«{rel}» vuelve a como estaba en el último commit y se pierden sus cambios (si está abierto, Ctrl+Z en el editor los recupera mientras no lo cierres). ¿Descartarlos? (s/n)"
+            ),
+            que: Confirmacion::Descartar,
+        });
+    }
+
+    pub(super) fn descartar_cambios(&mut self) {
+        let (Some(rel), Some(repo)) = (self.descartar_pendiente.take(), self.repo.clone()) else {
+            return;
+        };
+        match repo.descartar(&rel) {
+            Ok(()) => {
+                let ruta = jonesy_core::canonica(&repo.dir.join(&rel));
+                self.recargar_desde_disco(&ruta, "Descartar");
+                self.avisar(
+                    format!("«{rel}» volvió a la versión del último commit."),
+                    Nivel::Ok,
+                );
+            }
+            Err(e) => self.avisar(format!("No se pudo descartar: {e}"), Nivel::Error),
+        }
+        self.refrescar_git();
+    }
+
+    pub(super) fn pedir_deshacer_commit(&mut self) {
+        let Some(e) = self.git_estado.clone() else {
+            self.avisar("El proyecto no está en un repositorio git.", Nivel::Aviso);
+            return;
+        };
+        if e.commit.is_none() {
+            self.avisar("Todavía no hay commits.", Nivel::Aviso);
+            return;
+        }
+        if e.upstream.is_some() && e.adelante == 0 {
+            self.avisar(
+                "El último commit ya está en el remoto (push): deshacerlo reescribiría la historia publicada. Hacé un commit nuevo con la corrección.",
+                Nivel::Aviso,
+            );
+            return;
+        }
+        let resumen = self
+            .repo
+            .as_ref()
+            .and_then(|r| r.log(1).ok())
+            .and_then(|l| l.into_iter().next())
+            .map(|c| format!("«{}» ({})", c.resumen, c.hash))
+            .unwrap_or_default();
+        self.modal = Some(Modal::Confirmar {
+            titulo: "Deshacer el último commit".into(),
+            mensaje: format!("¿Deshacer el commit {resumen}? Sus cambios quedan en el stage, listos para otro commit. (s/n)"),
+            que: Confirmacion::DeshacerCommit,
+        });
+    }
+
+    pub(super) fn deshacer_commit(&mut self) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        match repo.deshacer_ultimo_commit() {
+            Ok(_) => {
+                self.tel(TelemetryEvent::CommandExec {
+                    command: "git reset --soft HEAD~1".into(),
+                    exit_code: Some(0),
+                });
+                self.avisar(
+                    "Commit deshecho: los cambios quedaron en el stage.",
+                    Nivel::Ok,
+                );
+            }
+            Err(e) => {
+                let m = e.to_string();
+                let m = if m.contains("HEAD~1") || m.contains("unknown revision") {
+                    "Es el primer commit del repositorio: no hay uno anterior al cual volver."
+                        .to_string()
+                } else {
+                    m
+                };
+                self.avisar(m, Nivel::Error);
+            }
+        }
+        self.git.log = None;
+        self.refrescar_git();
+    }
+
+    /// Recordatorio de commit: hay cambios sin confirmar desde hace un rato.
+    pub(super) fn recordar_commit(&mut self) {
+        let min = self.proyecto.config.interfaz.recordar_commit_min;
+        if self.examen.is_some() || min <= 0.0 {
+            return;
+        }
+        let cada = Duration::from_secs_f64(min * 60.0);
+        if self.ultimo_recordatorio_commit.elapsed() < cada {
+            return;
+        }
+        let cambios = self
+            .git_estado
+            .as_ref()
+            .map(|e| e.cantidad_modificados())
+            .unwrap_or(0);
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        if cambios == 0 {
+            return;
+        }
+        self.ultimo_recordatorio_commit = Instant::now();
+        let desde = repo.segundos_desde_ultimo_commit();
+        if desde.is_none_or(|s| s as f64 >= min * 60.0) {
+            self.avisar(
+                format!(
+                    "Hay {cambios} archivo(s) cambiados sin commit {}: Alt+G y c para guardar una versión.",
+                    match desde {
+                        Some(s) if s >= 3600 => format!("desde hace {} h", s / 3600),
+                        Some(s) => format!("desde hace {} min", s / 60),
+                        None => "(todavía no hay ningún commit)".into(),
+                    }
+                ),
+                Nivel::Aviso,
+            );
+        }
+    }
+}
