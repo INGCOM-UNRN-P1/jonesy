@@ -1,5 +1,9 @@
 //! Dibujo de la zona del editor: consigna, pestañas, texto y vista previa.
 
+use std::collections::HashMap;
+
+use jonesy_core::buffer::Buffer;
+
 use super::*;
 
 // ------------------------------------------------------------------ consigna
@@ -227,64 +231,11 @@ fn dibujar_editor(f: &mut Frame, app: &mut App, r: Rect) -> Option<(u16, u16)> {
     };
     app.zonas.editor = Some(ZonaEditor { texto, gutter });
 
-    // Ubicación del depurador y breakpoints de este archivo.
-    let linea_depurador = app
-        .depuracion
-        .as_ref()
-        .and_then(|d| d.ubicacion.clone())
-        .and_then(|(a, l)| {
-            ruta.as_ref()
-                .is_some_and(|r| mismo_archivo(&a, r))
-                .then_some(l - 1)
-        });
-    let marcas: Vec<usize> = app
-        .marcadores
-        .iter()
-        .filter(|(a, _)| ruta.as_ref().is_some_and(|r| mismo_archivo(a, r)))
-        .map(|(_, l)| l - 1)
-        .collect();
-    let bps: Vec<usize> = app
-        .breakpoints
-        .iter()
-        .filter(|(a, _)| ruta.as_ref().is_some_and(|r| mismo_archivo(a, r)))
-        .map(|(_, l)| l - 1)
-        .collect();
-    // ✓/✗ junto a cada TEST(…) según la última corrida de las pruebas.
-    let resultados_pruebas = app.resultados_pruebas.clone();
-    // (línea, columna 0-based, gravedad, texto) de los diagnósticos de este archivo.
-    let diags_col: Vec<(usize, usize, Severidad, String)> = match &ruta {
-        Some(p) => app
-            .diagnosticos()
-            .into_iter()
-            .filter(|d| d.archivo.as_deref().is_some_and(|a| mismo_archivo(a, p)))
-            .map(|d| {
-                let codigo = d
-                    .codigo
-                    .as_deref()
-                    .map(|c| format!(" [{c}]"))
-                    .unwrap_or_default();
-                let primero = if app.papel_en_cascada(d) == Some(false) {
-                    "▶ empezá por acá: "
-                } else {
-                    ""
-                };
-                (
-                    d.linea.saturating_sub(1),
-                    d.columna.saturating_sub(1),
-                    d.severidad,
-                    format!(
-                        "{primero}{}{codigo}",
-                        d.resumen.as_deref().unwrap_or(&d.mensaje)
-                    ),
-                )
-            })
-            .collect(),
-        None => vec![],
+    let m = marcas_del_archivo(app, ruta.as_deref());
+    let margen = Margen {
+        x: gutter.x,
+        digitos,
     };
-    let diags: Vec<(usize, Severidad, String)> = diags_col
-        .iter()
-        .map(|(l, _, s, t)| (*l, *s, t.clone()))
-        .collect();
     let mouse = app.desplazado_por_mouse;
     let sim = app.sim.clone();
     let ba = &mut app.buffers[activo];
@@ -294,17 +245,7 @@ fn dibujar_editor(f: &mut Frame, app: &mut App, r: Rect) -> Option<(u16, u16)> {
     let cursor_chars: Vec<char> = b.linea_texto(cl).chars().collect();
     let cursor_vis = columnas_visuales(&cursor_chars)[cc.min(cursor_chars.len())];
     if !mouse {
-        if cl < b.desplazamiento {
-            b.desplazamiento = cl;
-        } else if cl >= b.desplazamiento + alto {
-            b.desplazamiento = cl + 1 - alto;
-        }
-        let ancho = texto.width as usize;
-        if cursor_vis < b.desplazamiento_h {
-            b.desplazamiento_h = cursor_vis;
-        } else if cursor_vis >= b.desplazamiento_h + ancho.saturating_sub(1) {
-            b.desplazamiento_h = cursor_vis + 2 - ancho.max(2);
-        }
+        seguir_al_cursor(b, cl, cursor_vis, alto, texto.width as usize);
     }
     b.desplazamiento = b.desplazamiento.min(lineas_total.saturating_sub(1));
     let desp = b.desplazamiento;
@@ -328,7 +269,7 @@ fn dibujar_editor(f: &mut Frame, app: &mut App, r: Rect) -> Option<(u16, u16)> {
         let linea = desp + fila;
         // Fondo de la línea.
         let es_actual = linea == cl;
-        let es_depurador = linea_depurador == Some(linea);
+        let es_depurador = m.linea_depurador == Some(linea);
         let fondo = if es_depurador {
             tema::linea_depurador()
         } else if es_actual && foco {
@@ -347,53 +288,14 @@ fn dibujar_editor(f: &mut Frame, app: &mut App, r: Rect) -> Option<(u16, u16)> {
                 .set_fg(tema::atenuado());
             continue;
         }
-        // Gutter: resultado de la prueba, marcador, breakpoint, número, diagnóstico.
-        if !resultados_pruebas.is_empty() {
-            let texto_linea = b.linea_texto(linea);
-            let nombre = texto_linea
-                .trim_start()
-                .strip_prefix("TEST(")
-                .map(|r| r.split([')', ',', ' ']).next().unwrap_or("").to_string());
-            if let Some(paso) = nombre.and_then(|n| resultados_pruebas.get(&n)) {
-                let (simbolo, color) = match (*paso, sim.ascii) {
-                    (true, false) => ("✓", tema::ok()),
-                    (true, true) => ("+", tema::ok()),
-                    (false, false) => ("✗", tema::error()),
-                    (false, true) => ("x", tema::error()),
-                };
-                buf[(gutter.x, y)]
-                    .set_symbol(simbolo)
-                    .set_style(Style::default().fg(color).bg(fondo));
-            }
-        }
-        if marcas.contains(&linea) {
-            buf[(gutter.x, y)]
-                .set_symbol(if sim.ascii { "#" } else { "◆" })
-                .set_fg(tema::acento());
-        }
-        if bps.contains(&linea) {
-            buf[(gutter.x, y)]
-                .set_symbol(sim.breakpoint)
-                .set_fg(tema::error());
-        }
-        if es_depurador {
-            buf[(gutter.x, y)]
-                .set_symbol(sim.linea_actual)
-                .set_fg(tema::advertencia());
-        }
-        let num = format!("{:>w$}", linea + 1, w = digitos as usize);
-        let estilo_num = if es_actual {
-            Style::default().fg(tema::fuerte())
-        } else {
-            Style::default().fg(tema::atenuado())
+        let fila = Fila {
+            y,
+            linea,
+            fondo,
+            es_actual,
+            es_depurador,
         };
-        buf.set_string(gutter.x + 1, y, &num, estilo_num);
-        let peor = diags.iter().filter(|d| d.0 == linea).map(|d| d.1).min();
-        if let Some(s) = peor {
-            buf[(gutter.x + 1 + digitos, y)]
-                .set_symbol("▎")
-                .set_fg(tema::color_severidad(s));
-        }
+        dibujar_gutter(buf, &margen, &fila, b, &m, &sim);
         // Texto con resaltado y selección.
         let chars: Vec<char> = b.linea_texto(linea).chars().collect();
         let tramos = resaltado::resaltar(lenguaje, &chars, &mut estado);
@@ -412,22 +314,7 @@ fn dibujar_editor(f: &mut Frame, app: &mut App, r: Rect) -> Option<(u16, u16)> {
             .iter()
             .take_while(|c| **c == ' ' || **c == '\t')
             .count();
-        // La columna exacta de cada diagnóstico de la línea: se subraya el token entero.
-        let subrayar: Vec<(usize, usize, Severidad)> = diags_col
-            .iter()
-            .filter(|(l, c, _, _)| *l == linea && *c > 0 && *c < chars.len())
-            .map(|(_, c, s, _)| {
-                let es_id = |x: char| x.is_alphanumeric() || x == '_';
-                let fin = if es_id(chars[*c]) {
-                    (*c..chars.len())
-                        .find(|&k| !es_id(chars[k]))
-                        .unwrap_or(chars.len())
-                } else {
-                    c + 1
-                };
-                (*c, fin, *s)
-            })
-            .collect();
+        let subrayar = subrayados(&m.diags_col, linea, &chars);
         let mezclada = chars[..sangria].contains(&' ') && chars[..sangria].contains(&'\t');
         let mut t = 0;
         for (i, &c) in chars.iter().enumerate() {
@@ -496,29 +383,14 @@ fn dibujar_editor(f: &mut Frame, app: &mut App, r: Rect) -> Option<(u16, u16)> {
                 buf[(texto.x + (vis - desp_h) as u16, y)].set_bg(tema::fondo_seleccion());
             }
         }
-        // Texto virtual: el diagnóstico más grave al final de la línea (RF-3.2).
-        if let Some((_, sev, msg)) = diags.iter().filter(|d| d.0 == linea).min_by_key(|d| d.1) {
-            let fin = cols[chars.len()].saturating_sub(desp_h) + 3;
-            if fin + 4 < texto.width as usize {
-                let disponible = texto.width as usize - fin;
-                let icono = match sev {
-                    Severidad::Error => "■ ",
-                    Severidad::Advertencia => "▲ ",
-                    _ => "● ",
-                };
-                let icono = if sim.ascii { "<< " } else { icono };
-                let s: String = format!("{icono}{msg}").chars().take(disponible).collect();
-                buf.set_string(
-                    texto.x + fin as u16,
-                    y,
-                    s,
-                    Style::default()
-                        .fg(tema::color_severidad(*sev))
-                        .bg(fondo)
-                        .add_modifier(Modifier::ITALIC),
-                );
-            }
-        }
+        diagnostico_al_final(
+            buf,
+            &fila,
+            &m.diags,
+            texto,
+            cols[chars.len()].saturating_sub(desp_h),
+            sim.ascii,
+        );
     }
     let _ = estado;
     if foco && cl >= desp && cl < desp + alto && cursor_vis >= desp_h {
@@ -528,6 +400,231 @@ fn dibujar_editor(f: &mut Frame, app: &mut App, r: Rect) -> Option<(u16, u16)> {
         }
     }
     None
+}
+
+/// Lo que se marca en el margen y al final de las líneas del archivo activo.
+struct MarcasArchivo {
+    /// Línea (0-based) donde está detenido el depurador.
+    linea_depurador: Option<usize>,
+    marcas: Vec<usize>,
+    bps: Vec<usize>,
+    /// ✓/✗ junto a cada TEST(…) según la última corrida de las pruebas.
+    resultados_pruebas: HashMap<String, bool>,
+    /// (línea, columna 0-based, gravedad, texto) de los diagnósticos de este archivo.
+    diags_col: Vec<(usize, usize, Severidad, String)>,
+    /// (línea, gravedad, texto): lo mismo sin la columna.
+    diags: Vec<(usize, Severidad, String)>,
+}
+
+fn marcas_del_archivo(app: &App, ruta: Option<&Path>) -> MarcasArchivo {
+    let es_este = |a: &Path| ruta.is_some_and(|r| mismo_archivo(a, r));
+    let linea_depurador = app
+        .depuracion
+        .as_ref()
+        .and_then(|d| d.ubicacion.clone())
+        .and_then(|(a, l)| es_este(&a).then_some(l - 1));
+    let marcas = app
+        .marcadores
+        .iter()
+        .filter(|(a, _)| es_este(a))
+        .map(|(_, l)| l - 1)
+        .collect();
+    let bps = app
+        .breakpoints
+        .iter()
+        .filter(|(a, _)| es_este(a))
+        .map(|(_, l)| l - 1)
+        .collect();
+    let diags_col: Vec<(usize, usize, Severidad, String)> = match ruta {
+        Some(p) => app
+            .diagnosticos()
+            .into_iter()
+            .filter(|d| d.archivo.as_deref().is_some_and(|a| mismo_archivo(a, p)))
+            .map(|d| {
+                let codigo = d
+                    .codigo
+                    .as_deref()
+                    .map(|c| format!(" [{c}]"))
+                    .unwrap_or_default();
+                let primero = if app.papel_en_cascada(d) == Some(false) {
+                    "▶ empezá por acá: "
+                } else {
+                    ""
+                };
+                (
+                    d.linea.saturating_sub(1),
+                    d.columna.saturating_sub(1),
+                    d.severidad,
+                    format!(
+                        "{primero}{}{codigo}",
+                        d.resumen.as_deref().unwrap_or(&d.mensaje)
+                    ),
+                )
+            })
+            .collect(),
+        None => vec![],
+    };
+    let diags = diags_col
+        .iter()
+        .map(|(l, _, s, t)| (*l, *s, t.clone()))
+        .collect();
+    MarcasArchivo {
+        linea_depurador,
+        marcas,
+        bps,
+        resultados_pruebas: app.resultados_pruebas.clone(),
+        diags_col,
+        diags,
+    }
+}
+
+/// Desplaza la vista (vertical y horizontal) para que el cursor quede visible.
+fn seguir_al_cursor(b: &mut Buffer, cl: usize, cursor_vis: usize, alto: usize, ancho: usize) {
+    if cl < b.desplazamiento {
+        b.desplazamiento = cl;
+    } else if cl >= b.desplazamiento + alto {
+        b.desplazamiento = cl + 1 - alto;
+    }
+    if cursor_vis < b.desplazamiento_h {
+        b.desplazamiento_h = cursor_vis;
+    } else if cursor_vis >= b.desplazamiento_h + ancho.saturating_sub(1) {
+        b.desplazamiento_h = cursor_vis + 2 - ancho.max(2);
+    }
+}
+
+/// Dónde se dibuja el margen: su columna y el ancho de los números de línea.
+struct Margen {
+    x: u16,
+    digitos: u16,
+}
+
+/// Una fila visible del editor.
+struct Fila {
+    y: u16,
+    /// Línea del buffer (0-based).
+    linea: usize,
+    fondo: Color,
+    es_actual: bool,
+    es_depurador: bool,
+}
+
+/// Margen de una línea: resultado de la prueba, marcador, breakpoint, número y diagnóstico.
+fn dibujar_gutter(
+    buf: &mut ratatui::buffer::Buffer,
+    g: &Margen,
+    fila: &Fila,
+    b: &Buffer,
+    m: &MarcasArchivo,
+    sim: &tema::Simbolos,
+) {
+    let (x, y, fondo, linea) = (g.x, fila.y, fila.fondo, fila.linea);
+    if !m.resultados_pruebas.is_empty() {
+        let texto_linea = b.linea_texto(linea);
+        let nombre = texto_linea
+            .trim_start()
+            .strip_prefix("TEST(")
+            .map(|r| r.split([')', ',', ' ']).next().unwrap_or("").to_string());
+        if let Some(paso) = nombre.and_then(|n| m.resultados_pruebas.get(&n)) {
+            let (simbolo, color) = match (*paso, sim.ascii) {
+                (true, false) => ("✓", tema::ok()),
+                (true, true) => ("+", tema::ok()),
+                (false, false) => ("✗", tema::error()),
+                (false, true) => ("x", tema::error()),
+            };
+            buf[(x, y)]
+                .set_symbol(simbolo)
+                .set_style(Style::default().fg(color).bg(fondo));
+        }
+    }
+    if m.marcas.contains(&linea) {
+        buf[(x, y)]
+            .set_symbol(if sim.ascii { "#" } else { "◆" })
+            .set_fg(tema::acento());
+    }
+    if m.bps.contains(&linea) {
+        buf[(x, y)].set_symbol(sim.breakpoint).set_fg(tema::error());
+    }
+    if fila.es_depurador {
+        buf[(x, y)]
+            .set_symbol(sim.linea_actual)
+            .set_fg(tema::advertencia());
+    }
+    let num = format!("{:>w$}", linea + 1, w = g.digitos as usize);
+    let estilo_num = if fila.es_actual {
+        Style::default().fg(tema::fuerte())
+    } else {
+        Style::default().fg(tema::atenuado())
+    };
+    buf.set_string(x + 1, y, &num, estilo_num);
+    let peor = m.diags.iter().filter(|d| d.0 == linea).map(|d| d.1).min();
+    if let Some(s) = peor {
+        buf[(x + 1 + g.digitos, y)]
+            .set_symbol("▎")
+            .set_fg(tema::color_severidad(s));
+    }
+}
+
+/// La columna exacta de cada diagnóstico de la línea: se subraya el token entero.
+fn subrayados(
+    diags_col: &[(usize, usize, Severidad, String)],
+    linea: usize,
+    chars: &[char],
+) -> Vec<(usize, usize, Severidad)> {
+    diags_col
+        .iter()
+        .filter(|(l, c, _, _)| *l == linea && *c > 0 && *c < chars.len())
+        .map(|(_, c, s, _)| {
+            let es_id = |x: char| x.is_alphanumeric() || x == '_';
+            let fin = if es_id(chars[*c]) {
+                (*c..chars.len())
+                    .find(|&k| !es_id(chars[k]))
+                    .unwrap_or(chars.len())
+            } else {
+                c + 1
+            };
+            (*c, fin, *s)
+        })
+        .collect()
+}
+
+/// Texto virtual: el diagnóstico más grave al final de la línea (RF-3.2). `fin_texto` es
+/// la columna visible donde termina el texto de la línea.
+fn diagnostico_al_final(
+    buf: &mut ratatui::buffer::Buffer,
+    fila: &Fila,
+    diags: &[(usize, Severidad, String)],
+    texto: Rect,
+    fin_texto: usize,
+    ascii: bool,
+) {
+    let (y, fondo) = (fila.y, fila.fondo);
+    let Some((_, sev, msg)) = diags
+        .iter()
+        .filter(|d| d.0 == fila.linea)
+        .min_by_key(|d| d.1)
+    else {
+        return;
+    };
+    let fin = fin_texto + 3;
+    if fin + 4 < texto.width as usize {
+        let disponible = texto.width as usize - fin;
+        let icono = match sev {
+            Severidad::Error => "■ ",
+            Severidad::Advertencia => "▲ ",
+            _ => "● ",
+        };
+        let icono = if ascii { "<< " } else { icono };
+        let s: String = format!("{icono}{msg}").chars().take(disponible).collect();
+        buf.set_string(
+            texto.x + fin as u16,
+            y,
+            s,
+            Style::default()
+                .fg(tema::color_severidad(*sev))
+                .bg(fondo)
+                .add_modifier(Modifier::ITALIC),
+        );
+    }
 }
 
 fn dibujar_preview(f: &mut Frame, app: &mut App, r: Rect) {
