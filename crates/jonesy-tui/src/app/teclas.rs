@@ -281,19 +281,74 @@ impl App {
             self.accion(a);
             return;
         }
+        if self.tecla_de_pestanas(&k) {
+            return;
+        }
+        let en_terminal = self.en_terminal();
+        let global = self.accion_global(&k, en_terminal);
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
-        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        // Alt+letra abre el menú de esa letra (subrayada en la barra), salvo dentro de la
+        // terminal, donde la shell usa Alt+D, Alt+C…
+        if let (None, KeyCode::Char(c), true, false, false) =
+            (global, k.code, alt, ctrl, en_terminal)
+        {
+            let menus = accion::menus(self.examen.is_some());
+            if let Some(i) = menus.iter().position(|m| m.tecla == c) {
+                self.abrir_menu(i);
+                return;
+            }
+        }
+        if let Some(a) = global {
+            // F10 sin depuración abre el menú.
+            if a == Accion::Paso && self.depuracion.is_none() {
+                self.abrir_menu(0);
+                return;
+            }
+            self.accion(a);
+            return;
+        }
+        // `?` en un panel que no es de texto: sus atajos.
+        if k.code == KeyCode::Char('?')
+            && !k
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && self.foco != Foco::Editor
+            && self.panel_actual() != Some(crate::ayuda::Panel::Editor)
+            && self.panel_actual().is_some()
+        {
+            self.atajos_del_panel();
+            return;
+        }
+        match self.foco {
+            Foco::Inferior => self.tecla_inferior(k),
+            Foco::Lateral => self.tecla_lateral(k),
+            Foco::Consigna => self.tecla_consigna(k),
+            Foco::Navegador => self.tecla_navegador(k),
+            Foco::Preview => self.tecla_preview(k),
+            _ => self.tecla_editor(k),
+        }
+    }
 
-        // Pestañas: Ctrl+Tab / Ctrl+Shift+Tab y Alt+1…9 (Alt+0 la última).
+    /// Con el foco en la terminal o la ejecución, donde la shell usa Alt+letra.
+    fn en_terminal(&self) -> bool {
+        self.foco == Foco::Inferior
+            && matches!(self.pestana, Pestana::Terminal | Pestana::Ejecucion)
+    }
+
+    /// Pestañas: Ctrl+Tab / Ctrl+Shift+Tab y Alt+1…9 (Alt+0 la última). Devuelve si atendió
+    /// la tecla.
+    fn tecla_de_pestanas(&mut self, k: &KeyEvent) -> bool {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
         match (k.code, ctrl, alt) {
             (KeyCode::Tab, true, _) => {
                 self.accion(Accion::SiguienteBuffer);
-                return;
+                return true;
             }
             (KeyCode::BackTab, true, _) => {
                 self.accion(Accion::AnteriorBuffer);
-                return;
+                return true;
             }
             (KeyCode::Char(c @ '0'..='9'), false, true) => {
                 let n = self.buffers.len();
@@ -303,12 +358,20 @@ impl App {
                     (c as usize - '1' as usize).min(n - 1)
                 };
                 self.cambiar_buffer(i);
-                return;
+                return true;
             }
             _ => {}
         }
-        // Teclas que siempre son globales (también con el foco en la terminal).
-        let global = match (k.code, ctrl, alt, shift) {
+        false
+    }
+
+    /// Teclas que siempre son globales (también con el foco en la terminal, salvo las que
+    /// la shell necesita).
+    fn accion_global(&self, k: &KeyEvent, en_terminal: bool) -> Option<Accion> {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        match (k.code, ctrl, alt, shift) {
             (KeyCode::Char('t'), false, true, _) => Some(Accion::Terminal),
             (KeyCode::F(5), true, _, true) => Some(Accion::ReiniciarDepuracion),
             (KeyCode::F(5), true, _, _) => Some(Accion::Ejecutar),
@@ -354,25 +417,16 @@ impl App {
             (KeyCode::Char('F'), true, _, _) | (KeyCode::Char('f'), true, _, true) => {
                 Some(Accion::BuscarEnProyecto)
             }
-            (KeyCode::Char('f'), false, true, false)
-                if !(self.foco == Foco::Inferior
-                    && matches!(self.pestana, Pestana::Terminal | Pestana::Ejecucion)) =>
-            {
+            (KeyCode::Char('f'), false, true, false) if !en_terminal => {
                 Some(Accion::BuscarEnProyecto)
             }
             (KeyCode::F(3), true, _, _) | (KeyCode::F(27), _, _, _) => {
                 Some(Accion::BuscarEnProyecto)
             }
-            (KeyCode::Char('b'), false, true, false)
-                if !(self.foco == Foco::Inferior
-                    && matches!(self.pestana, Pestana::Terminal | Pestana::Ejecucion)) =>
-            {
+            (KeyCode::Char('b'), false, true, false) if !en_terminal => {
                 Some(Accion::CompilarAlGuardar)
             }
-            (KeyCode::Char('k'), false, true, false)
-                if !(self.foco == Foco::Inferior
-                    && matches!(self.pestana, Pestana::Terminal | Pestana::Ejecucion)) =>
-            {
+            (KeyCode::Char('k'), false, true, false) if !en_terminal => {
                 Some(Accion::RevisarArchivo)
             }
             (KeyCode::Char('n'), true, false, _) => Some(Accion::NuevoArchivo),
@@ -396,48 +450,6 @@ impl App {
                 Some(Accion::Configuracion)
             }
             _ => None,
-        };
-        // Alt+letra abre el menú de esa letra (subrayada en la barra), salvo dentro de la
-        // terminal, donde la shell usa Alt+D, Alt+C…
-        let en_terminal = self.foco == Foco::Inferior
-            && matches!(self.pestana, Pestana::Terminal | Pestana::Ejecucion);
-        if let (None, KeyCode::Char(c), true, false, false) =
-            (global, k.code, alt, ctrl, en_terminal)
-        {
-            let menus = accion::menus(self.examen.is_some());
-            if let Some(i) = menus.iter().position(|m| m.tecla == c) {
-                self.abrir_menu(i);
-                return;
-            }
-        }
-        if let Some(a) = global {
-            // F10 sin depuración abre el menú.
-            if a == Accion::Paso && self.depuracion.is_none() {
-                self.abrir_menu(0);
-                return;
-            }
-            self.accion(a);
-            return;
-        }
-        // `?` en un panel que no es de texto: sus atajos.
-        if k.code == KeyCode::Char('?')
-            && !k
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-            && self.foco != Foco::Editor
-            && self.panel_actual() != Some(crate::ayuda::Panel::Editor)
-            && self.panel_actual().is_some()
-        {
-            self.atajos_del_panel();
-            return;
-        }
-        match self.foco {
-            Foco::Inferior => self.tecla_inferior(k),
-            Foco::Lateral => self.tecla_lateral(k),
-            Foco::Consigna => self.tecla_consigna(k),
-            Foco::Navegador => self.tecla_navegador(k),
-            Foco::Preview => self.tecla_preview(k),
-            _ => self.tecla_editor(k),
         }
     }
 
