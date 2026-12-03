@@ -217,238 +217,47 @@ impl App {
     }
 
     pub(super) fn clic(&mut self, x: u16, y: u16, modificadores: KeyModifiers) {
-        let shift = modificadores.contains(KeyModifiers::SHIFT);
-        let ctrl = modificadores.contains(KeyModifiers::CONTROL);
-        let dentro = |r: Rect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
         let doble = self.ultimo_clic.is_some_and(|(t, cx, cy)| {
             t.elapsed() < Duration::from_millis(400) && cx == x && cy == y
         });
         self.ultimo_clic = Some((Instant::now(), x, y));
-
-        // Menú desplegado y modales.
-        if let Some(Modal::Menu { .. }) = self.modal {
-            if let (Some((_, n)), Some(Modal::Menu { indice, .. })) = (
-                self.zonas
-                    .items_menu
-                    .iter()
-                    .find(|(r, _)| dentro(*r))
-                    .copied(),
-                &self.modal,
-            ) {
-                let indice = *indice;
-                self.modal = None;
-                if let Some(e) = self
-                    .menus()
-                    .get(indice)
-                    .and_then(|m| m.items.get(n).cloned())
-                {
-                    self.elegir_entrada(e);
-                }
-                return;
-            }
-            if let Some((_, i)) = self.zonas.menu.iter().find(|(r, _)| dentro(*r)).copied() {
-                self.abrir_menu(i);
-                return;
-            }
-            self.modal = None;
+        let c = Clic {
+            x,
+            y,
+            shift: modificadores.contains(KeyModifiers::SHIFT),
+            ctrl: modificadores.contains(KeyModifiers::CONTROL),
+            doble,
+        };
+        if self.modal.is_some() {
+            self.clic_en_modal(&c);
             return;
         }
-        if let Some(modal) = &mut self.modal {
-            if let (
-                Some((r, base)),
-                Modal::Paleta { sel, .. }
-                | Modal::Abrir { sel, .. }
-                | Modal::AbrirProyecto { sel, .. }
-                | Modal::Configuracion { sel, .. },
-            ) = (self.zonas.modal_items, &mut *modal)
-            {
-                if dentro(r) {
-                    *sel = base + (y - r.y) as usize;
-                    let k = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-                    self.tecla_modal(k);
-                    return;
-                }
-            }
-            if !matches!(modal, Modal::Visor { .. }) {
-                return;
-            }
-            self.modal = None;
-            return;
-        }
-        if let Some((_, i)) = self.zonas.menu.iter().find(|(r, _)| dentro(*r)).copied() {
-            self.abrir_menu(i);
-            return;
-        }
-        if let Some((_, panel)) = self
-            .zonas
-            .cierres_paneles
-            .iter()
-            .find(|(r, _)| dentro(*r))
-            .copied()
-        {
-            self.cerrar_panel(panel);
-            return;
-        }
-        if let Some((_, a)) = self
-            .zonas
-            .botones
-            .iter()
-            .chain(self.zonas.botones_depurador.iter())
-            .find(|(r, _)| dentro(*r))
-            .copied()
-        {
-            self.accion(a);
-            return;
-        }
-        if let Some((_, i)) = self
-            .zonas
-            .cierres_buffers
-            .iter()
-            .find(|(r, _)| dentro(*r))
-            .copied()
-        {
-            self.cerrar_pestana(i);
-            return;
-        }
-        if let Some((_, d)) = self
-            .zonas
-            .desborde_pestanas
-            .iter()
-            .find(|(r, _)| dentro(*r))
-            .copied()
-        {
-            let n = self.buffers.len().saturating_sub(1);
-            self.primera_pestana =
-                (self.primera_pestana as isize + d).clamp(0, n as isize) as usize;
-            return;
-        }
-        if let Some((_, i)) = self
-            .zonas
-            .pestanas_buffers
-            .iter()
-            .find(|(r, _)| dentro(*r))
-            .copied()
-        {
-            self.cambiar_buffer(i);
-            return;
-        }
-        if let Some((_, p)) = self
-            .zonas
-            .pestanas_inferior
-            .iter()
-            .find(|(r, _)| dentro(*r))
-            .copied()
-        {
-            self.pestana = p;
-            self.cambiar_foco(Foco::Inferior);
-            if p == Pestana::Terminal && self.terminal.is_none() {
-                self.abrir_terminal();
-            }
-            return;
-        }
-        // Separadores arrastrables entre paneles.
-        if let Some(sep) = self
-            .areas
-            .separadores
-            .iter()
-            .find(|s| s.toca(x, y))
-            .copied()
-        {
-            self.arrastre = Some(Arrastre::Separador(sep));
-            return;
-        }
-        // Barra izquierda: pestañas y filas.
-        if let Some((_, p)) = self
-            .zonas
-            .pestanas_nav
-            .iter()
-            .find(|(r, _)| dentro(*r))
-            .copied()
-        {
-            self.navegador = Some(p);
-            self.cambiar_foco(Foco::Navegador);
-            if p == PestanaNav::Archivos && self.explorador.filas.is_empty() {
-                self.explorador.reconstruir(&self.proyecto.raiz);
-            }
+        if self.clic_en_barras(&c) {
             return;
         }
         if let Some((r, base)) = self.zonas.lista_nav {
-            if dentro(r) {
+            if c.dentro(r) {
                 self.cambiar_foco(Foco::Navegador);
-                let i = base + (y - r.y) as usize;
-                match self.navegador {
-                    Some(PestanaNav::Archivos) => {
-                        if let Some(f) = self.explorador.filas.get(i).cloned() {
-                            self.explorador.sel = i;
-                            if f.es_dir {
-                                self.explorador.alternar(i, &self.proyecto.raiz);
-                            } else {
-                                // Un clic abre el archivo (en una pestaña nueva si no estaba).
-                                self.abrir_archivo(&f.ruta, true);
-                                self.foco = Foco::Navegador;
-                            }
-                        }
-                    }
-                    Some(PestanaNav::Esquema) => {
-                        // Un clic salta al símbolo (el foco queda en la barra).
-                        self.ir_a_simbolo(i, false);
-                        self.foco = Foco::Navegador;
-                    }
-                    Some(PestanaNav::Proyecto) => {
-                        let filas = self.vista_proyecto.filas(&self.proyecto.estructura);
-                        if let Some(f) = filas.get(i).cloned() {
-                            self.vista_proyecto.sel = i;
-                            // Módulos se despliegan con un clic; objetivos corren con doble clic.
-                            let correr =
-                                doble || matches!(f, FilaProyecto::Modulo(_) | FilaProyecto::TpSh);
-                            if correr {
-                                self.activar_fila_proyecto(Some(f), true);
-                            }
-                        }
-                    }
-                    None => {}
-                }
+                self.clic_en_fila_nav(base + (y - r.y) as usize, doble);
                 return;
             }
         }
-        if self.areas.izquierdo.is_some_and(dentro) {
+        if self.areas.izquierdo.is_some_and(|r| c.dentro(r)) {
             self.cambiar_foco(Foco::Navegador);
             return;
         }
         if let Some(z) = self.zonas.editor {
-            if dentro(z.gutter) {
-                let linea = self.buf().buf.desplazamiento + (y - z.gutter.y) as usize;
-                if linea < self.buf().buf.lineas() {
-                    self.alternar_breakpoint(linea);
-                }
-                self.cambiar_foco(Foco::Editor);
-                return;
-            }
-            if dentro(z.texto) {
-                self.cambiar_foco(Foco::Editor);
-                if let Some(p) = self.posicion_en_editor(x, y) {
-                    // Ctrl+clic: ir a la definición de lo que está bajo el mouse.
-                    if ctrl {
-                        self.buf_mut().buf.mover_a(p, false);
-                        self.ir_a_definicion();
-                        return;
-                    }
-                    if doble {
-                        self.buf_mut().buf.seleccionar_palabra(p);
-                    } else {
-                        self.buf_mut().buf.mover_a(p, shift);
-                        self.arrastre = Some(Arrastre::Seleccion);
-                    }
-                }
+            if c.dentro(z.gutter) || c.dentro(z.texto) {
+                self.clic_en_editor(&c, z);
                 return;
             }
         }
         if let Some(r) = self.zonas.preview {
-            if dentro(r) {
+            if c.dentro(r) {
                 self.cambiar_foco(Foco::Preview);
                 let b = self.buf();
-                let linea = b.preview_desplazamiento + (y - r.y) as usize;
-                let col = (x - r.x) as usize;
+                let linea = b.preview_desplazamiento + (c.y - r.y) as usize;
+                let col = (c.x - r.x) as usize;
                 let destino = b
                     .preview
                     .as_ref()
@@ -465,13 +274,16 @@ impl App {
             }
         }
         if let Some(r) = self.areas.consigna {
-            if dentro(r) {
+            if c.dentro(r) {
                 self.cambiar_foco(Foco::Consigna);
-                if let Some(c) = &self.consigna {
-                    let linea = c.desplazamiento + (y.saturating_sub(r.y + 1)) as usize;
-                    let col = x.saturating_sub(r.x + 1) as usize;
-                    let destino = c.doc.as_ref().and_then(|(_, d)| enlace_en(d, linea, col));
-                    let base = c.ruta.parent().map(Path::to_path_buf);
+                if let Some(cons) = &self.consigna {
+                    let linea = cons.desplazamiento + (c.y.saturating_sub(r.y + 1)) as usize;
+                    let col = c.x.saturating_sub(r.x + 1) as usize;
+                    let destino = cons
+                        .doc
+                        .as_ref()
+                        .and_then(|(_, d)| enlace_en(d, linea, col));
+                    let base = cons.ruta.parent().map(Path::to_path_buf);
                     if let (Some(d), Some(base)) = (destino, base) {
                         self.abrir_enlace(&base, &d);
                     }
@@ -480,78 +292,300 @@ impl App {
             }
         }
         if let Some((r, base)) = self.zonas.lista_inferior {
-            if dentro(r) {
+            if c.dentro(r) {
                 self.cambiar_foco(Foco::Inferior);
                 if self.pestana == Pestana::Problemas {
-                    self.sel_problema = base + (y - r.y) as usize;
+                    self.sel_problema = base + (c.y - r.y) as usize;
                     self.saltar_a_problema(self.sel_problema);
                 }
                 if self.pestana == Pestana::Busqueda {
-                    self.abrir_hallazgo(base + (y - r.y) as usize);
+                    self.abrir_hallazgo(base + (c.y - r.y) as usize);
                     self.foco = Foco::Inferior;
                 }
                 return;
             }
         }
         if let Some((r, base)) = self.zonas.lista_lateral {
-            if dentro(r) {
+            if c.dentro(r) {
                 self.cambiar_foco(Foco::Lateral);
-                let i = base + (y - r.y) as usize;
-                match self.lateral {
-                    Some(Lateral::Git) => {
-                        if self.git.log.is_some() {
-                            self.git.sel_log = i;
-                        } else {
-                            self.git.sel = i;
-                        }
-                        if doble {
-                            self.git_mostrar();
-                        }
-                    }
-                    Some(Lateral::Reglas) => {
-                        self.sel_regla = i;
-                        let d = self
-                            .reglas_agrupadas()
-                            .into_iter()
-                            .flat_map(|(_, v)| v)
-                            .nth(i)
-                            .cloned();
-                        if let Some(Diagnostico {
-                            archivo: Some(a),
-                            linea,
-                            columna,
-                            ..
-                        }) = d
-                        {
-                            self.ir_a(&a, linea, columna);
-                        }
-                    }
-                    _ => {}
-                }
+                self.clic_en_fila_lateral(base + (y - r.y) as usize, doble);
                 return;
             }
         }
-        if self.zonas.deck.is_some_and(dentro) {
+        if self.zonas.deck.is_some_and(|r| c.dentro(r)) {
             self.cambiar_foco(Foco::Inferior);
             return;
         }
-        if self.areas.inferior.is_some_and(dentro) {
+        if self.areas.inferior.is_some_and(|r| c.dentro(r)) {
             self.cambiar_foco(Foco::Inferior);
             if self.pestana == Pestana::Depurador {
                 if let Some(d) = &mut self.depuracion {
                     // Mitad izquierda: programa; derecha: consola.
                     let r = self.areas.inferior.unwrap();
-                    d.foco_consola = x >= r.x + r.width / 2;
+                    d.foco_consola = c.x >= r.x + r.width / 2;
                 }
             }
             return;
         }
-        if self.areas.lateral.is_some_and(dentro) {
+        if self.areas.lateral.is_some_and(|r| c.dentro(r)) {
             self.cambiar_foco(Foco::Lateral);
             return;
         }
-        if self.areas.quickdoc.is_some_and(dentro) {
+        if self.areas.quickdoc.is_some_and(|r| c.dentro(r)) {
             self.cambiar_foco(Foco::Doc);
+        }
+    }
+
+    /// Clic con un modal abierto: elige en el menú desplegado o en la lista del modal;
+    /// fuera de ellos cierra el menú o el visor.
+    fn clic_en_modal(&mut self, c: &Clic) {
+        if let Some(Modal::Menu { .. }) = self.modal {
+            if let (Some((_, n)), Some(Modal::Menu { indice, .. })) = (
+                self.zonas
+                    .items_menu
+                    .iter()
+                    .find(|(r, _)| c.dentro(*r))
+                    .copied(),
+                &self.modal,
+            ) {
+                let indice = *indice;
+                self.modal = None;
+                if let Some(e) = self
+                    .menus()
+                    .get(indice)
+                    .and_then(|m| m.items.get(n).cloned())
+                {
+                    self.elegir_entrada(e);
+                }
+                return;
+            }
+            if let Some((_, i)) = self.zonas.menu.iter().find(|(r, _)| c.dentro(*r)).copied() {
+                self.abrir_menu(i);
+                return;
+            }
+            self.modal = None;
+            return;
+        }
+        if let Some(modal) = &mut self.modal {
+            if let (
+                Some((r, base)),
+                Modal::Paleta { sel, .. }
+                | Modal::Abrir { sel, .. }
+                | Modal::AbrirProyecto { sel, .. }
+                | Modal::Configuracion { sel, .. },
+            ) = (self.zonas.modal_items, &mut *modal)
+            {
+                if c.dentro(r) {
+                    *sel = base + (c.y - r.y) as usize;
+                    let k = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+                    self.tecla_modal(k);
+                    return;
+                }
+            }
+            // Fuera de la lista sólo se cierra el visor.
+            if matches!(modal, Modal::Visor { .. }) {
+                self.modal = None;
+            }
+        }
+    }
+
+    /// Barra de menú, botones, cierres, pestañas y separadores. Devuelve si atendió el clic.
+    fn clic_en_barras(&mut self, c: &Clic) -> bool {
+        if let Some((_, i)) = self.zonas.menu.iter().find(|(r, _)| c.dentro(*r)).copied() {
+            self.abrir_menu(i);
+            return true;
+        }
+        if let Some((_, panel)) = self
+            .zonas
+            .cierres_paneles
+            .iter()
+            .find(|(r, _)| c.dentro(*r))
+            .copied()
+        {
+            self.cerrar_panel(panel);
+            return true;
+        }
+        if let Some((_, a)) = self
+            .zonas
+            .botones
+            .iter()
+            .chain(self.zonas.botones_depurador.iter())
+            .find(|(r, _)| c.dentro(*r))
+            .copied()
+        {
+            self.accion(a);
+            return true;
+        }
+        if let Some((_, i)) = self
+            .zonas
+            .cierres_buffers
+            .iter()
+            .find(|(r, _)| c.dentro(*r))
+            .copied()
+        {
+            self.cerrar_pestana(i);
+            return true;
+        }
+        if let Some((_, d)) = self
+            .zonas
+            .desborde_pestanas
+            .iter()
+            .find(|(r, _)| c.dentro(*r))
+            .copied()
+        {
+            let n = self.buffers.len().saturating_sub(1);
+            self.primera_pestana =
+                (self.primera_pestana as isize + d).clamp(0, n as isize) as usize;
+            return true;
+        }
+        if let Some((_, i)) = self
+            .zonas
+            .pestanas_buffers
+            .iter()
+            .find(|(r, _)| c.dentro(*r))
+            .copied()
+        {
+            self.cambiar_buffer(i);
+            return true;
+        }
+        if let Some((_, p)) = self
+            .zonas
+            .pestanas_inferior
+            .iter()
+            .find(|(r, _)| c.dentro(*r))
+            .copied()
+        {
+            self.pestana = p;
+            self.cambiar_foco(Foco::Inferior);
+            if p == Pestana::Terminal && self.terminal.is_none() {
+                self.abrir_terminal();
+            }
+            return true;
+        }
+        // Separadores arrastrables entre paneles.
+        if let Some(sep) = self
+            .areas
+            .separadores
+            .iter()
+            .find(|s| s.toca(c.x, c.y))
+            .copied()
+        {
+            self.arrastre = Some(Arrastre::Separador(sep));
+            return true;
+        }
+        // Barra izquierda: pestañas y filas.
+        if let Some((_, p)) = self
+            .zonas
+            .pestanas_nav
+            .iter()
+            .find(|(r, _)| c.dentro(*r))
+            .copied()
+        {
+            self.navegador = Some(p);
+            self.cambiar_foco(Foco::Navegador);
+            if p == PestanaNav::Archivos && self.explorador.filas.is_empty() {
+                self.explorador.reconstruir(&self.proyecto.raiz);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Clic en la fila `i` de la barra izquierda (archivos, esquema o proyecto).
+    fn clic_en_fila_nav(&mut self, i: usize, doble: bool) {
+        match self.navegador {
+            Some(PestanaNav::Archivos) => {
+                if let Some(f) = self.explorador.filas.get(i).cloned() {
+                    self.explorador.sel = i;
+                    if f.es_dir {
+                        self.explorador.alternar(i, &self.proyecto.raiz);
+                    } else {
+                        // Un clic abre el archivo (en una pestaña nueva si no estaba).
+                        self.abrir_archivo(&f.ruta, true);
+                        self.foco = Foco::Navegador;
+                    }
+                }
+            }
+            Some(PestanaNav::Esquema) => {
+                // Un clic salta al símbolo (el foco queda en la barra).
+                self.ir_a_simbolo(i, false);
+                self.foco = Foco::Navegador;
+            }
+            Some(PestanaNav::Proyecto) => {
+                let filas = self.vista_proyecto.filas(&self.proyecto.estructura);
+                if let Some(f) = filas.get(i).cloned() {
+                    self.vista_proyecto.sel = i;
+                    // Módulos se despliegan con un clic; objetivos corren con doble clic.
+                    let correr = doble || matches!(f, FilaProyecto::Modulo(_) | FilaProyecto::TpSh);
+                    if correr {
+                        self.activar_fila_proyecto(Some(f), true);
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Clic en el margen (alterna un breakpoint) o en el texto del editor (cursor,
+    /// selección de palabra o ir a la definición con Ctrl).
+    fn clic_en_editor(&mut self, c: &Clic, z: ZonaEditor) {
+        if c.dentro(z.gutter) {
+            let linea = self.buf().buf.desplazamiento + (c.y - z.gutter.y) as usize;
+            if linea < self.buf().buf.lineas() {
+                self.alternar_breakpoint(linea);
+            }
+            self.cambiar_foco(Foco::Editor);
+        } else if c.dentro(z.texto) {
+            self.cambiar_foco(Foco::Editor);
+            if let Some(p) = self.posicion_en_editor(c.x, c.y) {
+                // Ctrl+clic: ir a la definición de lo que está bajo el mouse.
+                if c.ctrl {
+                    self.buf_mut().buf.mover_a(p, false);
+                    self.ir_a_definicion();
+                    return;
+                }
+                if c.doble {
+                    self.buf_mut().buf.seleccionar_palabra(p);
+                } else {
+                    self.buf_mut().buf.mover_a(p, c.shift);
+                    self.arrastre = Some(Arrastre::Seleccion);
+                }
+            }
+        }
+    }
+
+    /// Clic en la fila `i` del panel lateral (Git o Reglas).
+    fn clic_en_fila_lateral(&mut self, i: usize, doble: bool) {
+        match self.lateral {
+            Some(Lateral::Git) => {
+                if self.git.log.is_some() {
+                    self.git.sel_log = i;
+                } else {
+                    self.git.sel = i;
+                }
+                if doble {
+                    self.git_mostrar();
+                }
+            }
+            Some(Lateral::Reglas) => {
+                self.sel_regla = i;
+                let d = self
+                    .reglas_agrupadas()
+                    .into_iter()
+                    .flat_map(|(_, v)| v)
+                    .nth(i)
+                    .cloned();
+                if let Some(Diagnostico {
+                    archivo: Some(a),
+                    linea,
+                    columna,
+                    ..
+                }) = d
+                {
+                    self.ir_a(&a, linea, columna);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -590,5 +624,20 @@ impl App {
         let chars: Vec<char> = b.linea_texto(linea).chars().collect();
         let col = columna_de_visual(&chars, objetivo);
         Some(b.linea_columna_a_pos(linea, col))
+    }
+}
+
+/// Un clic: dónde, con qué modificadores y si repite el anterior (doble clic).
+struct Clic {
+    x: u16,
+    y: u16,
+    shift: bool,
+    ctrl: bool,
+    doble: bool,
+}
+
+impl Clic {
+    fn dentro(&self, r: Rect) -> bool {
+        self.x >= r.x && self.x < r.x + r.width && self.y >= r.y && self.y < r.y + r.height
     }
 }
