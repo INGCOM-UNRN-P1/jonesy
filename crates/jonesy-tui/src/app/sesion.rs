@@ -5,71 +5,14 @@ use super::*;
 impl App {
     pub fn nueva(op: Opciones, tx: Sender<Aviso>) -> App {
         let proyecto = Proyecto::abrir(&op.raiz);
-        let ascii = op.ascii || proyecto.config.interfaz.ascii || !tema::locale_utf8();
-        let sim = if ascii {
-            Simbolos::ascii()
-        } else {
-            Simbolos::unicode()
-        };
-        tema::usar(
-            tema::Tema::de_nombre(&proyecto.config.interfaz.tema).unwrap_or(tema::Tema::Oscuro),
-        );
-        tema::usar_profundidad(jonesy_core::colores::detectar_entorno(
-            &proyecto.config.interfaz.colores,
-        ));
+        let sim = preparar_simbolos_y_tema(&op, &proyecto);
         let dir_estado = proyecto.dir_estado();
-        let examen = op.examen.then(|| {
-            let estado = EstadoExamen::cargar(&dir_estado).unwrap_or_else(|| {
-                let estado = EstadoExamen {
-                    inicio_unix: jonesy_core::ahora_unix(),
-                    duracion_min: proyecto.config.examen.duracion_min,
-                    ..Default::default()
-                };
-                let _ = estado.guardar(&dir_estado);
-                estado
-            });
-            EstadoExamenUi {
-                estado,
-                avisos_dados: BTreeSet::new(),
-                ultimo_autoguardado: Instant::now(),
-                entregando: false,
-            }
-        });
+        let examen = op.examen.then(|| estado_examen(&proyecto, &dir_estado));
         let entregado = examen.as_ref().is_some_and(|e| e.estado.entregado);
-        let telemetria = if (op.examen || op.telemetria) && !entregado {
-            Telemetria::abrir_reintentable(dir_estado.join("telemetry.log")).ok()
-        } else {
-            None
-        };
-        if let Some(t) = &telemetria {
-            t.registrar(TelemetryEvent::SessionStart {
-                user: jonesy_core::usuario(),
-                exam_mode: op.examen,
-            });
-        }
-        let permitidos = proyecto.config.examen.plugins_permitidos.clone();
-        let sup = Supervisor::nuevo(
-            &dir_estado.join("plugins"),
-            op.examen.then_some(permitidos.as_slice()),
-        );
-        let rechazados = sup.rechazados.len();
-        let plugins = sup.hay_plugins().then(|| {
-            let tx = tx.clone();
-            Servicio::iniciar(sup, move |r| {
-                let _ = tx.send(Aviso::Plugins(r));
-            })
-        });
+        let telemetria = abrir_telemetria(&op, &dir_estado, entregado);
+        let (plugins, rechazados) = iniciar_plugins(&op, &proyecto, &dir_estado, &tx);
         let repo = Repo::abrir(&proyecto.raiz);
-        let consigna = proyecto.consigna().and_then(|ruta| {
-            let fuente = std::fs::read_to_string(&ruta).ok()?;
-            Some(Consigna {
-                ruta,
-                fuente,
-                doc: None,
-                desplazamiento: 0,
-                enlace: None,
-            })
-        });
+        let consigna = leer_consigna(&proyecto);
         let mut app = App {
             sim,
             buffers: vec![],
@@ -191,54 +134,66 @@ impl App {
             inicio: Instant::now(),
             proyecto,
         };
-        app.cargar_integraciones();
-        app.restaurar_sesion(&op.archivos);
-        app.consigna_de_deckard();
-        app.ofrecer_recuperacion();
+        app.arrancar(&op);
+        let (atajos, errores_atajos) = crate::atajos::cargar(&app.proyecto.config.atajos);
+        app.atajos_usuario = atajos;
+        app.aviso_inicial(entregado, rechazados, &errores_atajos);
+        app
+    }
+
+    /// Lo que sigue a construir la app: integraciones, sesión anterior, consigna,
+    /// recuperación, simulacro, bienvenida, documentación y git.
+    fn arrancar(&mut self, op: &Opciones) {
+        self.cargar_integraciones();
+        self.restaurar_sesion(&op.archivos);
+        self.consigna_de_deckard();
+        self.ofrecer_recuperacion();
         if let Some(min) = op.simulacro.filter(|_| !op.examen) {
-            app.empezar_simulacro(min);
+            self.empezar_simulacro(min);
         }
         // La primera vez (fuera del examen, y si no hay que recuperar nada antes).
         if op.bienvenida
             && !op.examen
-            && app.modal.is_none()
+            && self.modal.is_none()
             && !jonesy_core::sesion::bienvenida::vista()
         {
-            app.mostrar_bienvenida();
+            self.mostrar_bienvenida();
         }
-        app.cargar_doc();
-        app.refrescar_git();
-        let (atajos, errores_atajos) = crate::atajos::cargar(&app.proyecto.config.atajos);
-        app.atajos_usuario = atajos;
-        if let Some(e) = app.proyecto.error_config.clone() {
-            app.avisar(e, Nivel::Error);
+        self.cargar_doc();
+        self.refrescar_git();
+    }
+
+    /// El primer aviso de la barra: error de configuración, examen entregado o en curso,
+    /// plugins rechazados o atajos con errores.
+    fn aviso_inicial(&mut self, entregado: bool, rechazados: usize, errores_atajos: &[String]) {
+        if let Some(e) = self.proyecto.error_config.clone() {
+            self.avisar(e, Nivel::Error);
         } else if entregado {
-            app.avisar(
+            self.avisar(
                 "El examen ya fue entregado: los archivos quedan de solo lectura.",
                 Nivel::Aviso,
             );
-            for b in &mut app.buffers {
+            for b in &mut self.buffers {
                 b.buf.solo_lectura = true;
             }
         } else if rechazados > 0 {
-            app.avisar(
+            self.avisar(
                 format!(
                     "Modo examen: {rechazados} plugin(s) sin firma de la cátedra no se cargaron."
                 ),
                 Nivel::Aviso,
             );
-        } else if app.examen.is_some() {
-            app.avisar(
+        } else if self.examen.is_some() {
+            self.avisar(
                 "Modo examen: la sesión se registra y se guarda automáticamente.",
                 Nivel::Info,
             );
         } else if !errores_atajos.is_empty() {
-            app.avisar(
+            self.avisar(
                 format!("[atajos] de .jonesy.toml: {}", errores_atajos.join("; ")),
                 Nivel::Aviso,
             );
         }
-        app
     }
 
     pub(super) fn restaurar_sesion(&mut self, archivos: &[PathBuf]) {
@@ -601,4 +556,91 @@ impl App {
             });
         }
     }
+}
+
+/// Elige los símbolos (Unicode o ASCII) y aplica el tema y la profundidad de color.
+fn preparar_simbolos_y_tema(op: &Opciones, proyecto: &Proyecto) -> Simbolos {
+    let ascii = op.ascii || proyecto.config.interfaz.ascii || !tema::locale_utf8();
+    let sim = if ascii {
+        Simbolos::ascii()
+    } else {
+        Simbolos::unicode()
+    };
+    tema::usar(tema::Tema::de_nombre(&proyecto.config.interfaz.tema).unwrap_or(tema::Tema::Oscuro));
+    tema::usar_profundidad(jonesy_core::colores::detectar_entorno(
+        &proyecto.config.interfaz.colores,
+    ));
+    sim
+}
+
+/// El estado del examen guardado, o uno nuevo que empieza ahora.
+fn estado_examen(proyecto: &Proyecto, dir_estado: &Path) -> EstadoExamenUi {
+    let estado = EstadoExamen::cargar(dir_estado).unwrap_or_else(|| {
+        let estado = EstadoExamen {
+            inicio_unix: jonesy_core::ahora_unix(),
+            duracion_min: proyecto.config.examen.duracion_min,
+            ..Default::default()
+        };
+        let _ = estado.guardar(dir_estado);
+        estado
+    });
+    EstadoExamenUi {
+        estado,
+        avisos_dados: BTreeSet::new(),
+        ultimo_autoguardado: Instant::now(),
+        entregando: false,
+    }
+}
+
+/// La bitácora (examen o `--telemetria`), salvo con el examen ya entregado.
+fn abrir_telemetria(op: &Opciones, dir_estado: &Path, entregado: bool) -> Option<Telemetria> {
+    let telemetria = if (op.examen || op.telemetria) && !entregado {
+        Telemetria::abrir_reintentable(dir_estado.join("telemetry.log")).ok()
+    } else {
+        None
+    };
+    if let Some(t) = &telemetria {
+        t.registrar(TelemetryEvent::SessionStart {
+            user: jonesy_core::usuario(),
+            exam_mode: op.examen,
+        });
+    }
+    telemetria
+}
+
+/// Lanza el servicio de plugins (en examen, sólo los firmados). Devuelve también cuántos
+/// se rechazaron.
+fn iniciar_plugins(
+    op: &Opciones,
+    proyecto: &Proyecto,
+    dir_estado: &Path,
+    tx: &Sender<Aviso>,
+) -> (Option<Servicio>, usize) {
+    let permitidos = proyecto.config.examen.plugins_permitidos.clone();
+    let sup = Supervisor::nuevo(
+        &dir_estado.join("plugins"),
+        op.examen.then_some(permitidos.as_slice()),
+    );
+    let rechazados = sup.rechazados.len();
+    let plugins = sup.hay_plugins().then(|| {
+        let tx = tx.clone();
+        Servicio::iniciar(sup, move |r| {
+            let _ = tx.send(Aviso::Plugins(r));
+        })
+    });
+    (plugins, rechazados)
+}
+
+/// La consigna del proyecto, si hay y se puede leer.
+fn leer_consigna(proyecto: &Proyecto) -> Option<Consigna> {
+    proyecto.consigna().and_then(|ruta| {
+        let fuente = std::fs::read_to_string(&ruta).ok()?;
+        Some(Consigna {
+            ruta,
+            fuente,
+            doc: None,
+            desplazamiento: 0,
+            enlace: None,
+        })
+    })
 }
