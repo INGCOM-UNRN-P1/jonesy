@@ -1,5 +1,7 @@
 //! Dibujo del panel inferior: terminal, búsqueda, problemas y depurador.
 
+use crate::app::{Depuracion, FaseDepuracion};
+
 use super::*;
 
 // ------------------------------------------------------------------ panel inferior
@@ -333,14 +335,47 @@ fn dibujar_problemas(f: &mut Frame, app: &mut App, r: Rect) {
 }
 
 fn dibujar_depurador(f: &mut Frame, app: &mut App, r: Rect, foco: bool) -> Option<(u16, u16)> {
-    let sim_ascii = app.sim.ascii;
     let Some(d) = &mut app.depuracion else {
         return None;
     };
-    use crate::app::FaseDepuracion as F;
     let fase = d.fase();
-    // Barra de botones (RF-4.1). Terminado, F5 vuelve a correr (o reinicia si cambió el código).
-    let continuar = if fase == F::Termino {
+    let x = botones_depurador(f, r, fase, app.sim.ascii, &mut app.zonas.botones_depurador);
+    if x < r.x + r.width {
+        f.render_widget(
+            Paragraph::new(linea_estado_depurador(d, fase, &app.sim)),
+            Rect::new(x, r.y, r.x + r.width - x, 1),
+        );
+    }
+    let cuerpo = Rect {
+        y: r.y + 1,
+        height: r.height.saturating_sub(1),
+        ..r
+    };
+    let mitad = cuerpo.width / 2;
+    let izq = Rect {
+        width: mitad,
+        ..cuerpo
+    };
+    let der = Rect {
+        x: cuerpo.x + mitad,
+        width: cuerpo.width - mitad,
+        ..cuerpo
+    };
+    let c1 = dibujar_programa(f, d, izq, foco && !d.foco_consola);
+    let c2 = dibujar_consola_gdb(f, d, der, foco && d.foco_consola);
+    c2.or(c1)
+}
+
+/// Barra de botones (RF-4.1). Devuelve la columna donde terminan.
+fn botones_depurador(
+    f: &mut Frame,
+    r: Rect,
+    fase: FaseDepuracion,
+    sim_ascii: bool,
+    zonas: &mut Vec<(Rect, Accion)>,
+) -> u16 {
+    // Terminado, F5 vuelve a correr (o reinicia si cambió el código).
+    let continuar = if fase == FaseDepuracion::Termino {
         ("▶ Correr de nuevo", "> Correr de nuevo")
     } else {
         ("▶ Continuar", "> Continuar")
@@ -369,10 +404,19 @@ fn dibujar_depurador(f: &mut Frame, app: &mut App, r: Rect, foco: bool) -> Optio
             ),
             zona,
         );
-        app.zonas.botones_depurador.push((zona, accion));
+        zonas.push((zona, accion));
         x += w + 1;
     }
-    // El estado, con lo que se puede hacer en él; si el código cambió, que hay que reiniciar.
+    x
+}
+
+/// El estado, con lo que se puede hacer en él; si el código cambió, que hay que reiniciar.
+fn linea_estado_depurador(
+    d: &Depuracion,
+    fase: FaseDepuracion,
+    sim: &tema::Simbolos,
+) -> Line<'static> {
+    use FaseDepuracion as F;
     let (insignia, color, ayuda) = match fase {
         F::Iniciando => ("… INICIANDO", tema::atenuado(), "compilando y lanzando gdb"),
         F::Corriendo => (
@@ -426,58 +470,44 @@ fn dibujar_depurador(f: &mut Frame, app: &mut App, r: Rect, foco: bool) -> Optio
             Style::default().fg(tema::atenuado()),
         ));
     }
-    if x < r.x + r.width {
-        let linea: Line = Line::from(
-            partes
-                .into_iter()
-                .map(|s| {
-                    if sim_ascii {
-                        Span::styled(
-                            s.content
-                                .chars()
-                                .map(|c| app.sim.degradar(c))
-                                .collect::<String>(),
-                            s.style,
-                        )
-                    } else {
-                        s
-                    }
-                })
-                .collect::<Vec<_>>(),
-        );
-        f.render_widget(
-            Paragraph::new(linea),
-            Rect::new(x, r.y, r.x + r.width - x, 1),
-        );
-    }
-    let cuerpo = Rect {
-        y: r.y + 1,
-        height: r.height.saturating_sub(1),
-        ..r
-    };
-    let mitad = cuerpo.width / 2;
-    let izq = Rect {
-        width: mitad,
-        ..cuerpo
-    };
-    let der = Rect {
-        x: cuerpo.x + mitad,
-        width: cuerpo.width - mitad,
-        ..cuerpo
-    };
-    let bp = bloque(" programa (E/S) ", foco && !d.foco_consola);
+    Line::from(
+        partes
+            .into_iter()
+            .map(|s| {
+                if sim.ascii {
+                    Span::styled(
+                        s.content
+                            .chars()
+                            .map(|c| sim.degradar(c))
+                            .collect::<String>(),
+                        s.style,
+                    )
+                } else {
+                    s
+                }
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// La E/S del programa depurado (su propio PTY) en la mitad izquierda.
+fn dibujar_programa(
+    f: &mut Frame,
+    d: &mut Depuracion,
+    izq: Rect,
+    foco: bool,
+) -> Option<(u16, u16)> {
+    let bp = bloque(" programa (E/S) ", foco);
     let ip = bp.inner(izq);
     f.render_widget(bp, izq);
-    let c1 = match &mut d.pty {
+    match &mut d.pty {
         Some(pty) => {
             if d.tam_pty != (ip.height, ip.width) && ip.height > 1 && ip.width > 1 {
                 pty.redimensionar(ip.height, ip.width);
                 d.tam_pty = (ip.height, ip.width);
             }
             pty.tomar_pendiente();
-            pty.con_pantalla(|s| {
-                crate::vt::dibujar_pantalla(s, ip, f.buffer_mut(), foco && !d.foco_consola)
-            })
+            pty.con_pantalla(|s| crate::vt::dibujar_pantalla(s, ip, f.buffer_mut(), foco))
         }
         None => {
             f.render_widget(
@@ -488,8 +518,12 @@ fn dibujar_depurador(f: &mut Frame, app: &mut App, r: Rect, foco: bool) -> Optio
             );
             None
         }
-    };
-    let bc = bloque(" consola gdb (Tab alterna) ", foco && d.foco_consola);
+    }
+}
+
+/// La consola de GDB y su línea de entrada en la mitad derecha.
+fn dibujar_consola_gdb(f: &mut Frame, d: &Depuracion, der: Rect, foco: bool) -> Option<(u16, u16)> {
+    let bc = bloque(" consola gdb (Tab alterna) ", foco);
     let ic = bc.inner(der);
     f.render_widget(bc, der);
     let alto = ic.height.saturating_sub(1) as usize;
@@ -509,13 +543,11 @@ fn dibujar_depurador(f: &mut Frame, app: &mut App, r: Rect, foco: bool) -> Optio
     let y = ic.y + ic.height.saturating_sub(1);
     f.buffer_mut()
         .set_string(ic.x, y, &entrada, Style::default().fg(tema::acento()));
-    if foco && d.foco_consola {
-        Some((
+    foco.then(|| {
+        (
             ic.x + (UnicodeWidthStr::width(entrada.as_str()) as u16)
                 .min(ic.width.saturating_sub(1)),
             y,
-        ))
-    } else {
-        c1
-    }
+        )
+    })
 }
