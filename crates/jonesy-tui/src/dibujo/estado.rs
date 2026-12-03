@@ -9,6 +9,38 @@ pub(super) fn dibujar_estado(f: &mut Frame, app: &mut App, r: Rect) {
         .bg(tema::fondo_barra())
         .fg(tema::texto_barra());
     f.render_widget(Block::default().style(fondo), r);
+    let izq = partes_izquierda(app, fondo);
+    let necesario: u16 = izq.iter().map(|s| s.width() as u16).sum();
+    let mut botones = botones_estado(app);
+    achicar_botones(
+        &mut botones,
+        r.width,
+        app.mensaje.is_some().then_some(necesario),
+    );
+    let ancho_der = ancho_botones(&botones);
+    let ancho_izq = r.width.saturating_sub(ancho_der);
+    f.render_widget(
+        Paragraph::new(Line::from(izq)).style(fondo),
+        Rect {
+            width: ancho_izq,
+            ..r
+        },
+    );
+    if ancho_der <= r.width {
+        let mut x = r.x + ancho_izq;
+        for (t, a) in botones {
+            let w = UnicodeWidthStr::width(t.as_str()) as u16;
+            let zona = Rect::new(x, r.y, w, 1);
+            f.render_widget(Paragraph::new(t).style(fondo.fg(tema::acento())), zona);
+            app.zonas.botones.push((zona, a));
+            x += w + 1;
+        }
+    }
+}
+
+/// Izquierda de la barra: examen, vista, archivo, posición, valor bajo el cursor, módulo,
+/// tareas en curso y el último aviso.
+fn partes_izquierda(app: &App, fondo: Style) -> Vec<Span<'static>> {
     let b = &app.buf().buf;
     let (l, c) = b.linea_columna();
     let mut izq: Vec<Span> = vec![];
@@ -74,7 +106,11 @@ pub(super) fn dibujar_estado(f: &mut Frame, app: &mut App, r: Rect) {
         };
         izq.push(Span::styled(format!(" {m}"), fondo.fg(color)));
     }
-    // Derecha: git y botones (RF-2.1: compilar con un clic).
+    izq
+}
+
+/// Derecha de la barra: git y botones (RF-2.1: compilar con un clic).
+fn botones_estado(app: &App) -> Vec<(String, Accion)> {
     let mut botones: Vec<(String, Accion)> = vec![
         ("[F6 Compilar]".into(), Accion::Compilar),
         (
@@ -149,14 +185,22 @@ pub(super) fn dibujar_estado(f: &mut Frame, app: &mut App, r: Rect) {
             Accion::PanelGit,
         ));
     }
+    botones
+}
+
+/// Ancho que ocupan los botones, con un espacio tras cada uno.
+fn ancho_botones(b: &[(String, Accion)]) -> u16 {
+    b.iter()
+        .map(|(t, _)| UnicodeWidthStr::width(t.as_str()) as u16 + 1)
+        .sum()
+}
+
+/// Ajusta los botones al ancho. `aviso` es el ancho de la izquierda cuando hay un aviso
+/// que mostrar.
+fn achicar_botones(botones: &mut Vec<(String, Accion)>, ancho: u16, aviso: Option<u16>) {
     // Si no entran, se descartan los últimos botones: la izquierda (archivo, posición,
     // vista y mensajes) conserva al menos 36 columnas.
-    let ancho_botones = |b: &[(String, Accion)]| -> u16 {
-        b.iter()
-            .map(|(t, _)| UnicodeWidthStr::width(t.as_str()) as u16 + 1)
-            .sum()
-    };
-    while !botones.is_empty() && ancho_botones(&botones) + 36 > r.width {
+    while !botones.is_empty() && ancho_botones(botones) + 36 > ancho {
         botones.pop();
     }
     // Con un aviso, que se lea entero: los botones se achican a su tecla («[F6]»),
@@ -164,51 +208,32 @@ pub(super) fn dibujar_estado(f: &mut Frame, app: &mut App, r: Rect) {
     // falló», «Ejecutar < entrada.txt»); si todavía no entra, se descartan los últimos.
     // Un aviso que no entraría ni sin botones (los largos también salen en su panel)
     // los deja como están.
-    let necesario: u16 = izq.iter().map(|s| s.width() as u16).sum();
-    if app.mensaje.is_some() && necesario <= r.width {
-        let orden = [
-            Accion::Terminal,
-            Accion::CompilarAlGuardar,
-            Accion::PanelGit,
-            Accion::Compilar,
-            Accion::Probar,
-            Accion::GenerarDoc,
-            Accion::Ejecutar,
-            Accion::Depurar,
-        ];
-        for accion in orden {
-            if necesario + ancho_botones(&botones) <= r.width {
-                break;
-            }
-            for (t, a) in botones.iter_mut() {
-                if *a == accion {
-                    if let Some((tecla, _)) = t.split_once(' ') {
-                        *t = format!("{tecla}]");
-                    }
+    let Some(necesario) = aviso.filter(|n| *n <= ancho) else {
+        return;
+    };
+    let orden = [
+        Accion::Terminal,
+        Accion::CompilarAlGuardar,
+        Accion::PanelGit,
+        Accion::Compilar,
+        Accion::Probar,
+        Accion::GenerarDoc,
+        Accion::Ejecutar,
+        Accion::Depurar,
+    ];
+    for accion in orden {
+        if necesario + ancho_botones(botones) <= ancho {
+            break;
+        }
+        for (t, a) in botones.iter_mut() {
+            if *a == accion {
+                if let Some((tecla, _)) = t.split_once(' ') {
+                    *t = format!("{tecla}]");
                 }
             }
         }
-        while !botones.is_empty() && necesario + ancho_botones(&botones) > r.width {
-            botones.pop();
-        }
     }
-    let ancho_der = ancho_botones(&botones);
-    let ancho_izq = r.width.saturating_sub(ancho_der);
-    f.render_widget(
-        Paragraph::new(Line::from(izq)).style(fondo),
-        Rect {
-            width: ancho_izq,
-            ..r
-        },
-    );
-    if ancho_der <= r.width {
-        let mut x = r.x + ancho_izq;
-        for (t, a) in botones {
-            let w = UnicodeWidthStr::width(t.as_str()) as u16;
-            let zona = Rect::new(x, r.y, w, 1);
-            f.render_widget(Paragraph::new(t).style(fondo.fg(tema::acento())), zona);
-            app.zonas.botones.push((zona, a));
-            x += w + 1;
-        }
+    while !botones.is_empty() && necesario + ancho_botones(botones) > ancho {
+        botones.pop();
     }
 }
