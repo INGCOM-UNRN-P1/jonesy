@@ -100,210 +100,218 @@ impl App {
         }
     }
 
-    /// Filas de una solapa de Archivo → Configuración del entorno.
+    /// Filas de una solapa de Archivo → Configuración del entorno (ver `PESTANAS_CONFIG`).
     pub fn filas_configuracion(&self, pestana: usize) -> Vec<FilaConfig> {
-        let fila = |titulo: &str, valor: String, detalle: String, que| FilaConfig {
-            titulo: titulo.to_string(),
-            valor,
-            detalle,
-            que,
-        };
-        let examen = self.examen.is_some();
         match pestana {
-            0 => {
-                let mut v: Vec<FilaConfig> = self
-                    .integraciones
-                    .iter()
-                    .enumerate()
-                    .map(|(k, x)| {
-                        let estado = if !x.disponible() {
-                            "no instalada"
-                        } else if examen && !x.examen {
-                            "no en examen"
-                        } else if x.activa {
-                            "activa"
-                        } else {
-                            "apagada"
-                        };
-                        let cuando = match x.cuando {
-                            jonesy_core::integraciones::Cuando::Guardar => "al guardar",
-                            jonesy_core::integraciones::Cuando::Manual => "a mano",
-                        };
-                        fila(
-                            &x.nombre,
-                            estado.into(),
-                            format!("{cuando} · {}", x.descripcion),
-                            QueConfig::Integracion(k),
-                        )
-                    })
-                    .collect();
-                v.push(fila(
-                    "Acciones de las herramientas para este archivo…",
-                    "Alt+H".into(),
-                    "gaff fix, tetsuo, motoko, hal…".into(),
-                    QueConfig::Accion(Accion::Herramientas),
-                ));
-                v.push(fila(
-                    "Releer los manifiestos",
-                    String::new(),
-                    "después de editar .jonesy/integraciones/*.toml".into(),
-                    QueConfig::ReleerIntegraciones,
-                ));
-                v
-            }
-            1 => {
-                let dir = self.proyecto.dir_estado().join("plugins");
-                let mut scripts: Vec<PathBuf> = std::fs::read_dir(&dir)
-                    .map(|it| {
-                        it.filter_map(|e| e.ok().map(|e| e.path()))
-                            .filter(|p| p.extension().is_some_and(|e| e == "py"))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                scripts.sort();
-                let mut v: Vec<FilaConfig> = scripts
-                    .into_iter()
-                    .map(|p| {
-                        let nombre = p
-                            .file_stem()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let comandos = self
-                            .comandos_plugins
-                            .iter()
-                            .filter(|c| c.plugin == nombre)
-                            .count();
-                        let errores = self.diag_plugins.get(&p).is_some_and(|d| !d.is_empty());
-                        fila(
-                            &format!("{nombre}.py"),
-                            if errores {
-                                "con errores".into()
-                            } else {
-                                "activo".into()
-                            },
-                            format!("{comandos} comando(s) en la paleta · Enter lo abre"),
-                            QueConfig::Abrir(p),
-                        )
-                    })
-                    .collect();
-                if v.is_empty() {
-                    v.push(fila(
-                        "No hay plugins en .jonesy/plugins",
-                        String::new(),
-                        String::new(),
-                        QueConfig::Nada,
-                    ));
-                }
-                v.push(fila(
-                    "Nuevo plugin…",
-                    String::new(),
-                    "desde una plantilla; guardarlo lo recarga".into(),
-                    QueConfig::Accion(Accion::NuevoPlugin),
-                ));
-                v.push(fila(
-                    "Recargar los plugins",
-                    String::new(),
-                    if examen {
-                        "en examen sólo corren los firmados por la cátedra".into()
-                    } else {
-                        String::new()
-                    },
-                    QueConfig::Accion(Accion::RecargarPlugins),
-                ));
-                v
-            }
-            2 => {
-                let activo = self.activo_ruta();
-                let rel = activo
-                    .as_deref()
-                    .map(|a| self.proyecto.relativa(a))
-                    .unwrap_or_else(|| "archivo.c".into());
-                let compilar = self
-                    .proyecto
-                    .comando_compilar(activo.as_deref())
-                    .unwrap_or_else(|| "(abrí un .c)".into());
-                let formato = self
-                    .proyecto
-                    .comando_formato(&rel)
-                    .unwrap_or_else(|| "ni gaff ni clang-format instalados".into());
-                let origen = |configurado: bool| {
-                    if configurado {
-                        "de .jonesy.toml".to_string()
-                    } else {
-                        "predeterminado según el proyecto".to_string()
-                    }
-                };
-                vec![
-                    fila(
-                        "Compilar (F6)",
-                        compilar,
-                        origen(!self.proyecto.config.compilar.comando.trim().is_empty()),
-                        QueConfig::EditarConfig,
-                    ),
-                    fila(
-                        "Autoformato",
-                        formato,
-                        origen(!self.proyecto.config.formato.comando.trim().is_empty()),
-                        QueConfig::EditarConfig,
-                    ),
-                    fila(
-                        "Editar .jonesy.toml…",
-                        String::new(),
-                        "banderas de gcc ([compilar] comando), formateador ([formato] comando)…"
-                            .into(),
-                        QueConfig::EditarConfig,
-                    ),
-                    fila(
-                        "Editar .clang-format…",
-                        String::new(),
-                        "estilo de clang-format (si no usás gaff)".into(),
-                        QueConfig::EditarClangFormat,
-                    ),
-                ]
-            }
-            _ => vec![
-                fila(
-                    "Tema",
-                    tema::actual().nombre().into(),
-                    "oscuro · claro · contraste · turbo (Turbo C++) · solarizado · fósforo · daltónico".into(),
-                    QueConfig::Tema,
-                ),
-                fila(
-                    "Quick-doc",
-                    match self.quickdoc_posicion {
-                        jonesy_core::PosicionDoc::Derecha => "a la derecha".into(),
-                        jonesy_core::PosicionDoc::Inferior => "abajo".into(),
-                    },
-                    "Shift+F4".into(),
-                    QueConfig::OrientacionDoc,
-                ),
-                fila(
-                    "Tamaños de paneles…",
-                    String::new(),
-                    "también se arrastran con el mouse".into(),
-                    QueConfig::Accion(Accion::TamanosPaneles),
-                ),
-                fila(
-                    "Restablecer disposición de paneles",
-                    String::new(),
-                    "los tamaños de .jonesy.toml o los predeterminados".into(),
-                    QueConfig::Accion(Accion::RestablecerPaneles),
-                ),
-                fila(
-                    "Exportar mis preferencias…",
-                    String::new(),
-                    "tema, quick-doc, paneles, integraciones y manifiestos propios, a un .toml"
-                        .into(),
-                    QueConfig::Accion(Accion::ExportarPreferencias),
-                ),
-                fila(
-                    "Importar preferencias…",
-                    String::new(),
-                    "las de otra máquina; también quedan para los proyectos nuevos".into(),
-                    QueConfig::Accion(Accion::ImportarPreferencias),
-                ),
-            ],
+            0 => self.filas_integraciones(),
+            1 => self.filas_plugins(),
+            2 => self.filas_compilador(),
+            _ => self.filas_apariencia(),
         }
+    }
+
+    /// Solapa «Integraciones y linters»: una fila por integración y sus acciones.
+    fn filas_integraciones(&self) -> Vec<FilaConfig> {
+        let examen = self.examen.is_some();
+        let mut v: Vec<FilaConfig> = self
+            .integraciones
+            .iter()
+            .enumerate()
+            .map(|(k, x)| {
+                let estado = if !x.disponible() {
+                    "no instalada"
+                } else if examen && !x.examen {
+                    "no en examen"
+                } else if x.activa {
+                    "activa"
+                } else {
+                    "apagada"
+                };
+                let cuando = match x.cuando {
+                    jonesy_core::integraciones::Cuando::Guardar => "al guardar",
+                    jonesy_core::integraciones::Cuando::Manual => "a mano",
+                };
+                fila(
+                    &x.nombre,
+                    estado.into(),
+                    format!("{cuando} · {}", x.descripcion),
+                    QueConfig::Integracion(k),
+                )
+            })
+            .collect();
+        v.push(fila(
+            "Acciones de las herramientas para este archivo…",
+            "Alt+H".into(),
+            "gaff fix, tetsuo, motoko, hal…".into(),
+            QueConfig::Accion(Accion::Herramientas),
+        ));
+        v.push(fila(
+            "Releer los manifiestos",
+            String::new(),
+            "después de editar .jonesy/integraciones/*.toml".into(),
+            QueConfig::ReleerIntegraciones,
+        ));
+        v
+    }
+
+    /// Solapa «Plugins»: los scripts de .jonesy/plugins y cómo crear o recargar.
+    fn filas_plugins(&self) -> Vec<FilaConfig> {
+        let examen = self.examen.is_some();
+        let dir = self.proyecto.dir_estado().join("plugins");
+        let mut scripts: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map(|it| {
+                it.filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().is_some_and(|e| e == "py"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        scripts.sort();
+        let mut v: Vec<FilaConfig> = scripts
+            .into_iter()
+            .map(|p| {
+                let nombre = p
+                    .file_stem()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let comandos = self
+                    .comandos_plugins
+                    .iter()
+                    .filter(|c| c.plugin == nombre)
+                    .count();
+                let errores = self.diag_plugins.get(&p).is_some_and(|d| !d.is_empty());
+                fila(
+                    &format!("{nombre}.py"),
+                    if errores {
+                        "con errores".into()
+                    } else {
+                        "activo".into()
+                    },
+                    format!("{comandos} comando(s) en la paleta · Enter lo abre"),
+                    QueConfig::Abrir(p),
+                )
+            })
+            .collect();
+        if v.is_empty() {
+            v.push(fila(
+                "No hay plugins en .jonesy/plugins",
+                String::new(),
+                String::new(),
+                QueConfig::Nada,
+            ));
+        }
+        v.push(fila(
+            "Nuevo plugin…",
+            String::new(),
+            "desde una plantilla; guardarlo lo recarga".into(),
+            QueConfig::Accion(Accion::NuevoPlugin),
+        ));
+        v.push(fila(
+            "Recargar los plugins",
+            String::new(),
+            if examen {
+                "en examen sólo corren los firmados por la cátedra".into()
+            } else {
+                String::new()
+            },
+            QueConfig::Accion(Accion::RecargarPlugins),
+        ));
+        v
+    }
+
+    /// Solapa «Compilador y formato»: los comandos vigentes y de dónde salen.
+    fn filas_compilador(&self) -> Vec<FilaConfig> {
+        let activo = self.activo_ruta();
+        let rel = activo
+            .as_deref()
+            .map(|a| self.proyecto.relativa(a))
+            .unwrap_or_else(|| "archivo.c".into());
+        let compilar = self
+            .proyecto
+            .comando_compilar(activo.as_deref())
+            .unwrap_or_else(|| "(abrí un .c)".into());
+        let formato = self
+            .proyecto
+            .comando_formato(&rel)
+            .unwrap_or_else(|| "ni gaff ni clang-format instalados".into());
+        let origen = |configurado: bool| {
+            if configurado {
+                "de .jonesy.toml".to_string()
+            } else {
+                "predeterminado según el proyecto".to_string()
+            }
+        };
+        vec![
+            fila(
+                "Compilar (F6)",
+                compilar,
+                origen(!self.proyecto.config.compilar.comando.trim().is_empty()),
+                QueConfig::EditarConfig,
+            ),
+            fila(
+                "Autoformato",
+                formato,
+                origen(!self.proyecto.config.formato.comando.trim().is_empty()),
+                QueConfig::EditarConfig,
+            ),
+            fila(
+                "Editar .jonesy.toml…",
+                String::new(),
+                "banderas de gcc ([compilar] comando), formateador ([formato] comando)…".into(),
+                QueConfig::EditarConfig,
+            ),
+            fila(
+                "Editar .clang-format…",
+                String::new(),
+                "estilo de clang-format (si no usás gaff)".into(),
+                QueConfig::EditarClangFormat,
+            ),
+        ]
+    }
+
+    /// Solapa «Apariencia»: tema, quick-doc, paneles y preferencias.
+    fn filas_apariencia(&self) -> Vec<FilaConfig> {
+        vec![
+            fila(
+                "Tema",
+                tema::actual().nombre().into(),
+                "oscuro · claro · contraste · turbo (Turbo C++) · solarizado · fósforo · daltónico"
+                    .into(),
+                QueConfig::Tema,
+            ),
+            fila(
+                "Quick-doc",
+                match self.quickdoc_posicion {
+                    jonesy_core::PosicionDoc::Derecha => "a la derecha".into(),
+                    jonesy_core::PosicionDoc::Inferior => "abajo".into(),
+                },
+                "Shift+F4".into(),
+                QueConfig::OrientacionDoc,
+            ),
+            fila(
+                "Tamaños de paneles…",
+                String::new(),
+                "también se arrastran con el mouse".into(),
+                QueConfig::Accion(Accion::TamanosPaneles),
+            ),
+            fila(
+                "Restablecer disposición de paneles",
+                String::new(),
+                "los tamaños de .jonesy.toml o los predeterminados".into(),
+                QueConfig::Accion(Accion::RestablecerPaneles),
+            ),
+            fila(
+                "Exportar mis preferencias…",
+                String::new(),
+                "tema, quick-doc, paneles, integraciones y manifiestos propios, a un .toml".into(),
+                QueConfig::Accion(Accion::ExportarPreferencias),
+            ),
+            fila(
+                "Importar preferencias…",
+                String::new(),
+                "las de otra máquina; también quedan para los proyectos nuevos".into(),
+                QueConfig::Accion(Accion::ImportarPreferencias),
+            ),
+        ]
     }
 
     /// Aplica una fila de la configuración. Devuelve si la pantalla sigue abierta.
@@ -398,5 +406,15 @@ impl App {
             }
             QueConfig::Nada => true,
         }
+    }
+}
+
+/// Una fila de la configuración.
+fn fila(titulo: &str, valor: String, detalle: String, que: QueConfig) -> FilaConfig {
+    FilaConfig {
+        titulo: titulo.to_string(),
+        valor,
+        detalle,
+        que,
     }
 }
