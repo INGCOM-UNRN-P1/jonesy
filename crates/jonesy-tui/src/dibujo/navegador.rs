@@ -1,9 +1,9 @@
 //! Dibujo de la barra izquierda: archivos, proyecto y esquema.
 
-use jonesy_core::estructura::TipoModulo;
+use jonesy_core::estructura::{Estructura, TipoModulo};
 
 use super::*;
-use crate::navegador::{FilaProyecto, PestanaNav};
+use crate::navegador::{FilaProyecto, PestanaNav, VistaProyecto};
 
 pub(super) fn dibujar_navegador(f: &mut Frame, app: &mut App, r: Rect) {
     let foco = app.foco == Foco::Navegador && app.modal.is_none();
@@ -178,9 +178,9 @@ fn dibujar_archivos(f: &mut Frame, app: &mut App, i: Rect, foco: bool) {
 }
 
 /// Pestaña Proyecto: módulos de make, sus objetivos y los comandos de tp.sh.
+/// Pestaña Proyecto: módulos de make, sus objetivos y los comandos de tp.sh.
 fn dibujar_proyecto(f: &mut Frame, app: &mut App, i: Rect, foco: bool) {
     let ascii = app.sim.ascii;
-    let (pleg, despl) = iconos_plegado(ascii);
     let est = app.proyecto.estructura.clone();
     if est.vacia() {
         f.render_widget(
@@ -194,41 +194,7 @@ fn dibujar_proyecto(f: &mut Frame, app: &mut App, i: Rect, foco: bool) {
     let filas = app.vista_proyecto.filas(&est);
     let v = &mut app.vista_proyecto;
     v.sel = v.sel.min(filas.len().saturating_sub(1));
-    // Pie con la descripción completa de la fila elegida.
-    let descripcion = match filas.get(v.sel) {
-        Some(FilaProyecto::Objetivo(m, o)) => {
-            let md = &est.modulos[*m];
-            format!(
-                "{} — {}",
-                md.comando(&md.objetivos[*o].nombre),
-                md.objetivos[*o].descripcion
-            )
-        }
-        Some(FilaProyecto::Modulo(m)) => {
-            let md = &est.modulos[*m];
-            let mut d = if md.rel.is_empty() {
-                "Makefile de la raíz".to_string()
-            } else {
-                md.rel.clone()
-            };
-            if let Some(p) = &md.programa {
-                d.push_str(&format!(" · programa: {p}"));
-            }
-            if !md.dependencias.is_empty() {
-                d.push_str(&format!(" · usa: {}", md.dependencias.join(", ")));
-            }
-            if let Some(r) = &md.repositorio {
-                d.push_str(&format!(" · {r}"));
-            }
-            d
-        }
-        Some(FilaProyecto::ComandoTp(c)) => format!(
-            "./tp.sh {} — {}",
-            est.tp_sh[*c].uso, est.tp_sh[*c].descripcion
-        ),
-        Some(FilaProyecto::TpSh) => "Gestor del TP: bibliotecas y ejercicios".into(),
-        _ => String::new(),
-    };
+    let descripcion = descripcion_fila(&est, filas.get(v.sel));
     // Pie: la descripción completa de la fila y los atajos, sin cortar (hasta la
     // mitad del alto).
     let ancho_pie = i.width as usize;
@@ -263,82 +229,7 @@ fn dibujar_proyecto(f: &mut Frame, app: &mut App, i: Rect, foco: bool) {
                 tema::fondo()
             };
             let st = Style::default().bg(fondo);
-            let spans: Vec<Span> = match fila {
-                FilaProyecto::Grupo(t) => vec![Span::styled(
-                    t.titulo().to_uppercase(),
-                    st.fg(tema::atenuado()).add_modifier(Modifier::BOLD),
-                )],
-                FilaProyecto::Modulo(m) => {
-                    let md = &est.modulos[*m];
-                    let icono = if v.desplegados.contains(&md.rel) {
-                        despl
-                    } else {
-                        pleg
-                    };
-                    let nombre = if md.tipo == TipoModulo::Raiz {
-                        "Makefile".to_string()
-                    } else {
-                        md.nombre.clone()
-                    };
-                    let extra = md
-                        .version
-                        .as_ref()
-                        .map(|v| format!(" {v}"))
-                        .unwrap_or_default();
-                    vec![
-                        Span::styled(
-                            format!("{icono} {nombre}"),
-                            st.fg(tema::acento()).add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(extra, st.fg(tema::atenuado())),
-                    ]
-                }
-                FilaProyecto::Objetivo(m, o) => {
-                    let obj = &est.modulos[*m].objetivos[*o];
-                    vec![
-                        Span::styled(
-                            format!("   {} ", if ascii { ">" } else { "▶" }),
-                            st.fg(tema::ok()),
-                        ),
-                        Span::styled(
-                            format!("{:<9}", obj.nombre),
-                            st.add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(obj.descripcion.clone(), st.fg(tema::atenuado())),
-                    ]
-                }
-                FilaProyecto::TpSh => {
-                    let icono = if v.tp_desplegado { despl } else { pleg };
-                    vec![Span::styled(
-                        format!("{icono} tp.sh"),
-                        st.fg(tema::estilo()).add_modifier(Modifier::BOLD),
-                    )]
-                }
-                FilaProyecto::ComandoTp(c) => {
-                    let cmd = &est.tp_sh[*c];
-                    vec![
-                        Span::styled(
-                            format!("   {} ", if ascii { ">" } else { "▶" }),
-                            st.fg(tema::estilo()),
-                        ),
-                        Span::styled(cmd.uso.clone(), st),
-                    ]
-                }
-            };
-            // Recorta al ancho y rellena el fondo de la selección.
-            let mut usado = 0;
-            let mut recortados = vec![];
-            for sp in spans {
-                let resto = ancho.saturating_sub(usado);
-                if resto == 0 {
-                    break;
-                }
-                let t: String = sp.content.chars().take(resto).collect();
-                usado += UnicodeWidthStr::width(t.as_str());
-                recortados.push(Span::styled(t, sp.style));
-            }
-            recortados.push(Span::styled(" ".repeat(ancho.saturating_sub(usado)), st));
-            Line::from(recortados)
+            recortar_fila(spans_fila(&est, v, fila, st, ascii), ancho, st)
         })
         .collect();
     f.render_widget(Paragraph::new(lineas), lista);
@@ -348,6 +239,134 @@ fn dibujar_proyecto(f: &mut Frame, app: &mut App, i: Rect, foco: bool) {
         ..i
     };
     f.render_widget(Paragraph::new(texto_pie), zona_pie);
+}
+
+/// Pie con la descripción completa de la fila elegida.
+fn descripcion_fila(est: &Estructura, fila: Option<&FilaProyecto>) -> String {
+    match fila {
+        Some(FilaProyecto::Objetivo(m, o)) => {
+            let md = &est.modulos[*m];
+            format!(
+                "{} — {}",
+                md.comando(&md.objetivos[*o].nombre),
+                md.objetivos[*o].descripcion
+            )
+        }
+        Some(FilaProyecto::Modulo(m)) => {
+            let md = &est.modulos[*m];
+            let mut d = if md.rel.is_empty() {
+                "Makefile de la raíz".to_string()
+            } else {
+                md.rel.clone()
+            };
+            if let Some(p) = &md.programa {
+                d.push_str(&format!(" · programa: {p}"));
+            }
+            if !md.dependencias.is_empty() {
+                d.push_str(&format!(" · usa: {}", md.dependencias.join(", ")));
+            }
+            if let Some(r) = &md.repositorio {
+                d.push_str(&format!(" · {r}"));
+            }
+            d
+        }
+        Some(FilaProyecto::ComandoTp(c)) => format!(
+            "./tp.sh {} — {}",
+            est.tp_sh[*c].uso, est.tp_sh[*c].descripcion
+        ),
+        Some(FilaProyecto::TpSh) => "Gestor del TP: bibliotecas y ejercicios".into(),
+        _ => String::new(),
+    }
+}
+
+/// Una fila de la vista de proyecto: grupo, módulo, objetivo, tp.sh o comando de tp.sh.
+fn spans_fila(
+    est: &Estructura,
+    v: &VistaProyecto,
+    fila: &FilaProyecto,
+    st: Style,
+    ascii: bool,
+) -> Vec<Span<'static>> {
+    let (pleg, despl) = iconos_plegado(ascii);
+    match fila {
+        FilaProyecto::Grupo(t) => vec![Span::styled(
+            t.titulo().to_uppercase(),
+            st.fg(tema::atenuado()).add_modifier(Modifier::BOLD),
+        )],
+        FilaProyecto::Modulo(m) => {
+            let md = &est.modulos[*m];
+            let icono = if v.desplegados.contains(&md.rel) {
+                despl
+            } else {
+                pleg
+            };
+            let nombre = if md.tipo == TipoModulo::Raiz {
+                "Makefile".to_string()
+            } else {
+                md.nombre.clone()
+            };
+            let extra = md
+                .version
+                .as_ref()
+                .map(|v| format!(" {v}"))
+                .unwrap_or_default();
+            vec![
+                Span::styled(
+                    format!("{icono} {nombre}"),
+                    st.fg(tema::acento()).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(extra, st.fg(tema::atenuado())),
+            ]
+        }
+        FilaProyecto::Objetivo(m, o) => {
+            let obj = &est.modulos[*m].objetivos[*o];
+            vec![
+                Span::styled(
+                    format!("   {} ", if ascii { ">" } else { "▶" }),
+                    st.fg(tema::ok()),
+                ),
+                Span::styled(
+                    format!("{:<9}", obj.nombre),
+                    st.add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(obj.descripcion.clone(), st.fg(tema::atenuado())),
+            ]
+        }
+        FilaProyecto::TpSh => {
+            let icono = if v.tp_desplegado { despl } else { pleg };
+            vec![Span::styled(
+                format!("{icono} tp.sh"),
+                st.fg(tema::estilo()).add_modifier(Modifier::BOLD),
+            )]
+        }
+        FilaProyecto::ComandoTp(c) => {
+            let cmd = &est.tp_sh[*c];
+            vec![
+                Span::styled(
+                    format!("   {} ", if ascii { ">" } else { "▶" }),
+                    st.fg(tema::estilo()),
+                ),
+                Span::styled(cmd.uso.clone(), st),
+            ]
+        }
+    }
+}
+
+/// Recorta la fila al ancho y rellena el fondo de la selección.
+fn recortar_fila(spans: Vec<Span<'static>>, ancho: usize, st: Style) -> Line<'static> {
+    let mut usado = 0;
+    let mut recortados = vec![];
+    for sp in spans {
+        let resto = ancho.saturating_sub(usado);
+        if resto == 0 {
+            break;
+        }
+        let t: String = sp.content.chars().take(resto).collect();
+        usado += UnicodeWidthStr::width(t.as_str());
+        recortados.push(Span::styled(t, sp.style));
+    }
+    recortados.push(Span::styled(" ".repeat(ancho.saturating_sub(usado)), st));
+    Line::from(recortados)
 }
 
 /// Pestaña Esquema: funciones, tipos y macros del archivo activo.
